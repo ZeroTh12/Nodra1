@@ -102,6 +102,18 @@ const TIMER_WORKAREA: usize = 45;
 /// After a display change the fences wait this long for the monitors to settle (plugging,
 /// unplugging and a monitor waking pass through in-between sets) before they are laid out.
 const DISPLAY_SETTLE_MS: u32 = 1000;
+/// Watches the connected monitors while the App waits for the boot-time monitor set to settle
+/// (`AppState::awaiting_display`): Windows reports a partial set for the first seconds after
+/// sign-in, and not every step of it raises WM_DISPLAYCHANGE.
+const TIMER_MONITORS: usize = 67;
+const MONITOR_POLL_MS: u32 = 500;
+/// How many consecutive polls must show the same monitor set before a set that still matches
+/// no layout is adopted as the real one. Long on purpose: a monitor that comes up seconds
+/// after the others at sign-in must not turn into a layout of its own, while a monitor that is
+/// really gone only makes the fences wait this long.
+const MONITOR_SETTLE_TICKS: u32 = 40;
+/// How long after start a monitor set that matches no layout is waited out instead of adopted.
+const DISPLAY_BOOT_MS: Duration = Duration::from_secs(60);
 const TIMER_CMD_RETRY: usize = 46;
 /// The frame message arrived while the App was borrowed (modal loop); retry shortly.
 const TIMER_FRAME_RETRY: usize = 47;
@@ -228,6 +240,11 @@ pub struct App {
     /// back, and when that rebuild ran (`motion::hand_back_gpu_memory`).
     gpu_baseline: Option<u64>,
     gpu_rebuilt: Option<Instant>,
+    /// When the process started: the boot window in which a monitor set that matches no layout
+    /// is waited out instead of adopted (`DISPLAY_BOOT_MS`).
+    started_at: Instant,
+    /// Consecutive `TIMER_MONITORS` polls that showed the same monitor set.
+    monitor_settled: u32,
     /// `--test-script` state while a script runs.
     test: Option<testscript::TestScript>,
     /// Selection kept by a Ctrl / Shift desktop marquee in progress (empty for a plain one);
@@ -884,6 +901,41 @@ impl App {
                                         window::set_timer(hwnd, TIMER_WORKAREA, 500);
                                     }
                                 }
+                                TIMER_MONITORS => {
+                                    window::kill_timer(hwnd, TIMER_MONITORS);
+                                    let polled = cell.try_borrow_mut().ok().and_then(|mut g| {
+                                        g.as_mut().map(|app| {
+                                            let changed = app.on_monitor_poll();
+                                            let keep = app.state.awaiting_display
+                                                || app.started_at.elapsed() < DISPLAY_BOOT_MS;
+                                            (changed, keep)
+                                        })
+                                    });
+                                    match polled {
+                                        Some((changed, keep)) => {
+                                            if changed {
+                                                // The set itself changed: let it settle first,
+                                                // exactly as a WM_DISPLAYCHANGE does.
+                                                display_settling.set(true);
+                                                window::set_timer(
+                                                    hwnd,
+                                                    TIMER_WORKAREA,
+                                                    DISPLAY_SETTLE_MS,
+                                                );
+                                            }
+                                            if keep {
+                                                window::set_timer(
+                                                    hwnd,
+                                                    TIMER_MONITORS,
+                                                    MONITOR_POLL_MS,
+                                                );
+                                            }
+                                        }
+                                        None => {
+                                            window::set_timer(hwnd, TIMER_MONITORS, MONITOR_POLL_MS)
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                             Some(0)
@@ -1286,6 +1338,8 @@ impl App {
             device_retry_ms: DEVICE_RETRY_FIRST_MS,
             gpu_baseline: None,
             gpu_rebuilt: None,
+            started_at: Instant::now(),
+            monitor_settled: 0,
             test: None,
             marquee_base: None,
             marquee_band: None,
@@ -1394,6 +1448,9 @@ impl App {
         });
         window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
         window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
+        // Windows reports a partial monitor set for the first seconds after sign-in, and not
+        // every step of it raises WM_DISPLAYCHANGE: watch the set until it has settled.
+        window::set_timer(control, TIMER_MONITORS, MONITOR_POLL_MS);
         // Initial desktop sync + windows.
         app.sync_desktop_if_available("startup");
         app.state.refresh_all_portals();
@@ -1418,8 +1475,19 @@ impl App {
         if app.state.first_run {
             app.fit_first_run_column();
         }
-        // Fences never stay on top of each other: pull apart any overlap the layout brings.
-        app.settle_unplaced(true);
+        if app.state.awaiting_display {
+            // The monitor set seen at start is still incomplete: the fences keep their saved
+            // geometry and wait for it (`TIMER_MONITORS`), so the layout the user saved is not
+            // rewritten with a transient one.
+            tracing::info!(
+                fences = app.state.fences().len(),
+                waiting = app.state.unplaced.len(),
+                "monitor set incomplete at startup: fences wait for it"
+            );
+        } else {
+            // Fences never stay on top of each other: pull apart any overlap the layout brings.
+            app.settle_unplaced(true);
+        }
         if let Some(folder) = args.portal.as_deref() {
             let (cx, cy) = app
                 .state

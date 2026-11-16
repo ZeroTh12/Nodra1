@@ -34,6 +34,11 @@ pub struct AppState {
     /// Fences with no spot saved on the current monitors (see [`Self::ensure_layout`]): they
     /// sit where their spot elsewhere puts them until the App moves them out of the others' way.
     pub unplaced: Vec<FenceId>,
+    /// The monitors seen at load matched no layout and none was created: the layout shown last
+    /// stays active and its fences keep their saved geometry until the real set arrives (or the
+    /// App gives up waiting and adopts it, see [`Self::ensure_layout_holding`]). Windows
+    /// enumerates a partial monitor set for the first seconds after boot.
+    pub awaiting_display: bool,
     pub first_run: bool,
     pub recovered_from: Option<PathBuf>,
     /// Where an unreadable `config.json` was moved at load (see `ConfigStore::load_reporting`).
@@ -143,6 +148,7 @@ impl AppState {
             tmp_settle_at: std::cell::Cell::new(None),
             work_areas,
             unplaced: Vec::new(),
+            awaiting_display: false,
             first_run,
             recovered_from,
             unreadable_moved_to,
@@ -160,7 +166,7 @@ impl AppState {
             tracing::info!("network portal paths saved by 0.2.1 repaired");
             state.dirty = true;
         }
-        state.ensure_layout();
+        state.ensure_layout_holding();
         state.normalize_tabs();
         // Layouts saved before this point can hold a column whose fences picked three different
         // vertical anchors (one per fence, see `geometry::unify_column_anchors`); unify them all,
@@ -422,6 +428,24 @@ impl AppState {
     /// them: every monitor set shows the same fences, a layout keeps where they sit. Fences
     /// with no spot on these monitors yet are left in [`Self::unplaced`].
     pub fn ensure_layout(&mut self) {
+        self.ensure_layout_inner(false);
+    }
+
+    /// [`Self::ensure_layout`] for load time and a display change inside the first seconds
+    /// after boot: when the monitors match no layout but a layout was shown before, that one
+    /// stays active and its fences keep their saved spots — no layout is created, nothing is
+    /// marked shown, nothing is saved. The fences whose monitor is not connected go to
+    /// [`Self::unplaced`] and [`Self::awaiting_display`] is set. Windows reports a partial
+    /// monitor set while the graphics stack comes up; adopting it would rewrite the user's
+    /// saved layout with a transient one. Returns whether it is waiting for the real set.
+    pub fn ensure_layout_holding(&mut self) -> bool {
+        self.ensure_layout_inner(true)
+    }
+
+    /// [`Self::ensure_layout`], with `hold` for the boot race. Returns whether the layout shown
+    /// last is kept active while the real monitor set is waited for.
+    fn ensure_layout_inner(&mut self, hold: bool) -> bool {
+        self.awaiting_display = false;
         let found = self.config.layout_for(&self.work_areas);
         let target = match &found {
             Some(m) => {
@@ -429,6 +453,30 @@ impl AppState {
                 m.index
             }
             None => {
+                if hold && let Some(shown) = self.config.last_shown() {
+                    // Keep the fences of the layout shown last where it has them; the ones whose
+                    // monitor is gone wait in `unplaced` for it to come back.
+                    let mut unplaced = self.config.carry_fences(shown, shown);
+                    for f in &self.config.layouts[shown].fences {
+                        let connected = self
+                            .work_areas
+                            .iter()
+                            .any(|w| w.device_path == f.geometry.monitor);
+                        if !connected && f.tab_host.is_none() && !unplaced.contains(&f.id) {
+                            unplaced.push(f.id);
+                        }
+                    }
+                    self.unplaced = unplaced;
+                    self.layout = shown;
+                    self.awaiting_display = true;
+                    tracing::info!(
+                        layout = shown,
+                        monitors = self.work_areas.len(),
+                        fences_to_place = self.unplaced.len(),
+                        "monitor set incomplete: keeping the last layout until it settles"
+                    );
+                    return true;
+                }
                 let fences = if self.config.layouts.is_empty() {
                     self.default_fences()
                 } else {
@@ -476,6 +524,7 @@ impl AppState {
             self.dirty = true;
         }
         self.layout = target;
+        false
     }
 
     /// The matched layout takes the connected monitors as they are: one found under another id
@@ -2330,6 +2379,7 @@ mod tests {
             tmp_settle_at: std::cell::Cell::new(None),
             work_areas,
             unplaced: Vec::new(),
+            awaiting_display: false,
             first_run: true,
             recovered_from: None,
             unreadable_moved_to: None,
@@ -2446,6 +2496,43 @@ mod tests {
             laptop.device_path
         );
         assert!(!state.unplaced.contains(&first));
+    }
+
+    /// The sign-in race: Windows reports a partial monitor set for the first seconds after
+    /// boot. Holding keeps the layout shown last — its fences stay at their saved spots — and
+    /// creates nothing for the transient set; only the settled set is adopted.
+    #[test]
+    fn an_incomplete_monitor_set_at_load_keeps_the_last_layout_until_it_settles() {
+        let big = monitor("GSM7787#5&2C948443&0&UID24832", 0, 3840, 2088, 144);
+        let laptop = monitor("BOE0A1B#4&1A&0&UID1", -1920, 1920, 1020, 120);
+        let mut state = state_on(vec![big.clone(), laptop.clone()]);
+        let docked: Vec<Fence> = state.fences().to_vec();
+        let layouts = state.config.layouts.len();
+        let dirty = state.dirty;
+
+        // Sign-in: only the laptop reports yet, and that matches no saved layout.
+        state.work_areas = vec![laptop.clone()];
+        assert!(state.ensure_layout_holding());
+        assert!(state.awaiting_display);
+        // Nothing is created for the partial set, nothing is marked shown, nothing is saved.
+        assert_eq!(state.config.layouts.len(), layouts);
+        assert_eq!(state.layout, 0);
+        assert_eq!(state.dirty, dirty);
+        // Every fence keeps the spot the layout shown last has for it; the ones whose monitor
+        // is not connected wait for it.
+        for f in &docked {
+            assert_eq!(state.fence(f.id).unwrap().geometry, f.geometry);
+            assert!(state.unplaced.contains(&f.id));
+        }
+
+        // The settled set: the saved layout matches again and shows every fence where it was.
+        state.work_areas = vec![big.clone(), laptop.clone()];
+        state.ensure_layout();
+        assert_eq!(state.config.layouts.len(), layouts);
+        assert_eq!(state.layout, 0);
+        for f in &docked {
+            assert_eq!(state.fence(f.id).unwrap().geometry, f.geometry);
+        }
     }
 
     /// Files from 0.1.3 kept separate fences per monitor set: the first start merges them.

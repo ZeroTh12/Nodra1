@@ -81,6 +81,11 @@ impl App {
         let hidden = self.state.hidden_inbox();
         let mut hosts = self.state.host_fences();
         hosts.retain(|f| Some(f.id) != hidden);
+        // Waiting for the boot-time monitor set: a fence whose monitor is not connected yet has
+        // no window, instead of one at the fallback rectangle (see `AppState::awaiting_display`).
+        if self.state.awaiting_display {
+            hosts.retain(|f| !self.state.unplaced.contains(&f.id));
+        }
         let ids: Vec<FenceId> = hosts.iter().map(|f| f.id).collect();
         let gone: Vec<FenceId> = self
             .fences
@@ -447,15 +452,39 @@ impl App {
         self.end_peek_now();
         self.state.work_areas = work_areas();
         let layouts = self.state.config.layouts.len();
-        self.state.ensure_layout();
+        // Whether the App was waiting out the boot-time monitor set: the wait ends with the
+        // same pull-apart a plain start does, not with the new-monitor pass.
+        let waited = self.state.awaiting_display;
+        // Within the first minute after boot the monitor set can still be incomplete (Windows
+        // reports a partial set while the graphics stack comes up): keep the layout shown last
+        // rather than adopt a transient one, until the set settles (see `on_monitor_poll`).
+        let holding = if self.started_at.elapsed() < DISPLAY_BOOT_MS {
+            self.state.ensure_layout_holding()
+        } else {
+            self.state.ensure_layout();
+            false
+        };
         log_monitors(&self.state.work_areas);
         tracing::info!(
             monitors = self.state.work_areas.len(),
             new_setup = self.state.config.layouts.len() > layouts,
             layout = self.state.layout,
             fences_to_place = self.state.unplaced.len(),
+            holding,
             "display changed"
         );
+        if holding {
+            // Windows for the fences on the connected monitors, none for the ones still waiting
+            // for theirs; nothing moves and nothing is saved.
+            self.sync_fence_windows();
+            return;
+        }
+        self.apply_display_layout(waited);
+    }
+
+    /// Brings the fence windows in line with the layout the current monitors selected. `waited`
+    /// ends a boot-time wait: every overlap is pulled apart, as at a plain start.
+    fn apply_display_layout(&mut self, waited: bool) {
         // A different monitor set may select a different layout: sync windows first.
         self.sync_fence_windows();
         for fence in self.state.fences().to_vec() {
@@ -476,12 +505,47 @@ impl App {
         }
         // Fences new to these monitors (or whose monitor is gone) move out of the others' way;
         // the rest stay where this layout saved them.
-        self.settle_unplaced(false);
+        self.settle_unplaced(waited);
         for w in self.fences.values() {
             w.repaint_shadow();
         }
         // Wallpaper regions moved with the monitors: rebuild the backdrops unconditionally.
         self.refresh_visuals(true);
+    }
+
+    /// One `TIMER_MONITORS` tick: whether the connected monitors changed (the caller then waits
+    /// out `DISPLAY_SETTLE_MS` on `TIMER_WORKAREA`, as for a WM_DISPLAYCHANGE). A set that stays
+    /// the same for `MONITOR_SETTLE_TICKS` ticks while it still matches no layout is the real
+    /// one: it is adopted then, exactly as `ensure_layout` would have taken it at load.
+    pub(super) fn on_monitor_poll(&mut self) -> bool {
+        let now = work_areas();
+        if now != self.state.work_areas {
+            self.state.work_areas = now;
+            self.monitor_settled = 0;
+            log_monitors(&self.state.work_areas);
+            tracing::info!(
+                monitors = self.state.work_areas.len(),
+                "connected monitors changed"
+            );
+            return true;
+        }
+        if !self.state.awaiting_display {
+            return false;
+        }
+        self.monitor_settled += 1;
+        if self.monitor_settled < MONITOR_SETTLE_TICKS {
+            return false;
+        }
+        self.state.ensure_layout();
+        log_monitors(&self.state.work_areas);
+        tracing::info!(
+            monitors = self.state.work_areas.len(),
+            layout = self.state.layout,
+            fences_to_place = self.state.unplaced.len(),
+            "display settled after the boot wait"
+        );
+        self.apply_display_layout(true);
+        false
     }
 
     pub fn toggle_all_fences(&mut self) {
