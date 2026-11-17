@@ -321,66 +321,110 @@ pub(crate) fn displacement_field(
         rgba[i + 1] = half(0.5 - dy / scale_px);
     };
     // The field is mirror-symmetric: evaluate the top-left quadrant and reflect it.
+    let mut emit = |x: u32, y: u32, my: u32, dx: f32, dy: f32| {
+        let mx = map_w - 1 - x;
+        put(x, y, dx, dy);
+        if mx != x {
+            put(mx, y, -dx, dy);
+        }
+        if my != y {
+            put(x, my, dx, -dy);
+            if mx != x {
+                put(mx, my, -dx, -dy);
+            }
+        }
+    };
+    // Inward offsets at (`px`, `py`); (0, 0) is the flat face.
+    let offset = |px: f32, py: f32| -> (f32, f32) {
+        let (nx, ny, depth) = edge(px, py, w, h, radius);
+        let rim = if bezel > 0.0 && depth < bezel {
+            bezel * bezel_offset(depth / bezel)
+        } else {
+            0.0
+        };
+        let (tx, ty, tail_depth) = edge(px, py, w, h, tail_radius);
+        let eased = if tail > 0.0 && tail_depth < tail {
+            tail_amount * (1.0 - tail_depth.max(0.0) / tail).powi(3)
+        } else {
+            0.0
+        };
+        if rim == 0.0 && eased == 0.0 {
+            return (0.0, 0.0);
+        }
+        // Sample inward: the convex rim compresses the backdrop behind it.
+        ((nx * rim + tx * eased) * scale, (ny * rim + ty * eased) * scale)
+    };
+    // Beyond the column where the top edge becomes the nearest one, the offset stops
+    // depending on x: one evaluation per row, then a straight fill. That covers the whole
+    // top and bottom band of a wide plate, the bulk of the map on every animation frame.
     for y in 0..map_h.div_ceil(2) {
         let py = (y as f32 + 0.5) * h / map_h as f32;
         let (my, inner_row) = (map_h - 1 - y, py > reach + 1.0);
-        for x in 0..map_w.div_ceil(2) {
+        // First column whose nearest edge is the top: past the corner radius and past the
+        // row's own depth (before that the left edge is nearer).
+        let fill_from = ((radius.max(py) + 1.0) * map_w as f32 / w).ceil() as u32;
+        let quad = map_w.div_ceil(2);
+        let mut x = 0;
+        while x < quad {
             let px = (x as f32 + 0.5) * w / map_w as f32;
             if inner_row && px > reach + 1.0 {
-                continue;
+                break;
             }
-            let (nx, ny, depth) = edge(px, py, w, h, radius);
-            let rim = if bezel > 0.0 && depth < bezel {
-                bezel * bezel_offset(depth / bezel)
-            } else {
-                0.0
-            };
-            let (tx, ty, tail_depth) = edge(px, py, w, h, tail_radius);
-            let eased = if tail > 0.0 && tail_depth < tail {
-                tail_amount * (1.0 - tail_depth.max(0.0) / tail).powi(3)
-            } else {
-                0.0
-            };
-            if rim == 0.0 && eased == 0.0 {
-                continue;
-            }
-            // Sample inward: the convex rim compresses the backdrop behind it.
-            let dx = (nx * rim + tx * eased) * scale;
-            let dy = (ny * rim + ty * eased) * scale;
-            let mx = map_w - 1 - x;
-            put(x, y, dx, dy);
-            if mx != x {
-                put(mx, y, -dx, dy);
-            }
-            if my != y {
-                put(x, my, dx, -dy);
-                if mx != x {
-                    put(mx, my, -dx, -dy);
+            let (dx, dy) = offset(px, py);
+            if x >= fill_from {
+                while x < quad {
+                    emit(x, y, my, dx, dy);
+                    x += 1;
                 }
+                break;
             }
+            if dx != 0.0 || dy != 0.0 {
+                emit(x, y, my, dx, dy);
+            }
+            x += 1;
         }
     }
     let mut rim = vec![0u8; width as usize * height as usize];
     // Only pixels within the ring's 2 DIP (plus the corners) can be lit.
     let band = ((2.0 + radius) * scale).ceil() as u32 + 1;
     let side = (2.0 * scale).ceil() as u32 + 1;
+    // Same row invariance as the map: away from the corners the ring value is constant.
+    let corner_px = ((radius + 3.0) * scale).ceil() as u32;
+    let fill_to = width.saturating_sub(corner_px);
     // The light is lit from both sides of one diagonal: a half turn maps the ring onto
     // itself, so the lower half is the upper half rotated.
     let last = (width * height) as usize - 1;
+    let lit = |x: u32, py: f32| -> u8 {
+        let (nx, ny, depth) = edge((x as f32 + 0.5) / scale, py, w, h, radius);
+        (rim_light(nx, ny, depth) * 255.0).round().clamp(0.0, 255.0) as u8
+    };
     for y in 0..height.div_ceil(2) {
         let py = (y as f32 + 0.5) / scale;
         let full = y < band;
+        let mut filled = false;
         let mut x = 0;
         while x < width {
             if !full && x == side && width > 2 * side {
                 x = width - side;
                 continue;
             }
-            let (nx, ny, depth) = edge((x as f32 + 0.5) / scale, py, w, h, radius);
-            let alpha = rim_light(nx, ny, depth);
+            // Rows crossing the top edge: the value is constant across the face, so fill
+            // it in one pass instead of re-evaluating the same edge per column.
+            if full && !filled && fill_to > corner_px && x >= corner_px {
+                filled = true;
+                let a = lit(x, py);
+                while x < fill_to {
+                    let i = (y * width + x) as usize;
+                    rim[i] = a;
+                    rim[last - i] = a;
+                    x += 1;
+                }
+                continue;
+            }
+            let a = lit(x, py);
             let i = (y * width + x) as usize;
-            rim[i] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-            rim[last - i] = rim[i];
+            rim[i] = a;
+            rim[last - i] = a;
             x += 1;
         }
     }

@@ -219,6 +219,10 @@ pub struct Stats {
 /// refracted backdrop show through the specular ring, then light the ring itself.
 const RIM_SATURATION: f32 = 6.0;
 const RIM_LIGHT: f32 = 0.4;
+/// Height step (device px) of the rasterised field. A height animation stretches the
+/// resident map to the exact plate and rebuilds it only when it crosses a step, which
+/// keeps the map's upload off the per-frame path.
+const MAP_HEIGHT_STEP: u32 = 32;
 
 /// feColorMatrix `saturate` (Rec. 709 luma weights) in D2D's input-row layout.
 fn saturation_matrix(s: f32) -> [f32; 20] {
@@ -242,6 +246,20 @@ fn light_matrix(level: f32) -> [f32; 20] {
     values
 }
 
+/// The resident displacement map and the size it was rasterised for.
+#[derive(Clone, Copy, PartialEq)]
+struct Geometry {
+    /// Requested device width the map is stretched to.
+    w: u32,
+    /// Requested device height the transform was last set for.
+    h: u32,
+    /// Quantised height the map was actually built for (see `MAP_HEIGHT_STEP`).
+    built: u32,
+    scale: u32,
+    radius: u32,
+    refraction: u32,
+}
+
 struct Effects {
     source: Option<Rc<Wallpaper>>,
     border: b::ID2D1Effect,
@@ -250,8 +268,15 @@ struct Effects {
     rim: b::ID2D1Effect,
     light: b::ID2D1Effect,
     output: b::ID2D1Effect,
+    /// Resamples the map to the window and clamps its outer texels.
+    map_border: b::ID2D1Effect,
+    map_scale: b::ID2D1Effect,
+    /// Resamples the ring, built in height steps, onto the exact plate.
+    ring_scale: b::ID2D1Effect,
     surface: Rc<Wallpaper>,
-    geometry: Option<(u32, u32, u32, u32, u32)>,
+    geometry: Option<Geometry>,
+    /// Texel columns/rows of the resident map, for the stretch matrix.
+    field: (u32, u32),
     opacity: Option<u32>,
     light_level: Option<u32>,
 }
@@ -296,6 +321,21 @@ impl Effects {
         color_matrix(&light, light_matrix(RIM_LIGHT))?;
         let composite = effect(&b::CLSID_D2D1Composite)?;
         let output = effect(&b::CLSID_D2D1ColorMatrix)?;
+        // Explicit resample of the cached field to the window, clamping its outer texels.
+        // Built once here: geometry is resident across frames.
+        let map_border = effect(&b::CLSID_D2D1Border)?;
+        enumeration(
+            &map_border,
+            b::D2D1_BORDER_PROP_EDGE_MODE_X,
+            b::D2D1_BORDER_EDGE_MODE_CLAMP,
+        )?;
+        enumeration(
+            &map_border,
+            b::D2D1_BORDER_PROP_EDGE_MODE_Y,
+            b::D2D1_BORDER_EDGE_MODE_CLAMP,
+        )?;
+        let map_scale = effect(&b::CLSID_D2D12DAffineTransform)?;
+        let ring_scale = effect(&b::CLSID_D2D12DAffineTransform)?;
         unsafe {
             position.SetInput(0, &border.GetOutput()?, true);
             displace.SetInput(0, &position.GetOutput()?, true);
@@ -315,10 +355,14 @@ impl Effects {
             rim,
             light,
             output,
+            map_border,
+            map_scale,
+            ring_scale,
             surface: Rc::new(Wallpaper {
                 image: unsafe { composite.GetOutput()? },
             }),
             geometry: None,
+            field: (1, 1),
             opacity: None,
             light_level: Some(RIM_LIGHT.to_bits()),
         })
@@ -333,17 +377,26 @@ impl Effects {
         radius: f32,
         refraction: f32,
     ) -> Result<bool> {
-        let key = (
-            w,
-            h,
-            scale.to_bits(),
-            radius.to_bits(),
-            refraction.to_bits(),
-        );
-        if self.geometry == Some(key) {
+        // A height animation changes `h` every frame. The field is rasterised in steps
+        // instead and stretched to the exact plate, so the half-float map and its upload
+        // cost a rebuild once in a while rather than on every frame of the expand.
+        let built = h.div_ceil(MAP_HEIGHT_STEP) * MAP_HEIGHT_STEP;
+        let same_field = |g: &Geometry| {
+            g.built == built
+                && g.w == w
+                && g.scale == scale.to_bits()
+                && g.radius == radius.to_bits()
+                && g.refraction == refraction.to_bits()
+        };
+        if let Some(prev) = self.geometry.filter(same_field) {
+            if prev.h != h {
+                // Same map, taller or shorter plate: only the stretch changes.
+                self.stretch(w, h, built)?;
+                self.geometry = Some(Geometry { h, ..prev });
+            }
             return Ok(false);
         }
-        let field = crate::liquid_glass::displacement_field(w, h, scale, radius);
+        let field = crate::liquid_glass::displacement_field(w, built, scale, radius);
         let map = bitmap(
             context,
             field.width,
@@ -351,31 +404,6 @@ impl Effects {
             field.rgba.as_ptr().cast(),
             field.width * 8,
             b::DXGI_FORMAT_R16G16B16A16_FLOAT,
-        )?;
-        // Effects use pixel coordinates; bitmap DPI alone does not resize input 1.
-        // Explicitly resample the cached field to the window, clamping its outer texels.
-        let map_border = unsafe { context.CreateEffect(&b::CLSID_D2D1Border)? };
-        enumeration(
-            &map_border,
-            b::D2D1_BORDER_PROP_EDGE_MODE_X,
-            b::D2D1_BORDER_EDGE_MODE_CLAMP,
-        )?;
-        enumeration(
-            &map_border,
-            b::D2D1_BORDER_PROP_EDGE_MODE_Y,
-            b::D2D1_BORDER_EDGE_MODE_CLAMP,
-        )?;
-        let map_scale = unsafe { context.CreateEffect(&b::CLSID_D2D12DAffineTransform)? };
-        matrix(
-            &map_scale,
-            [
-                w as f32 / field.width as f32,
-                0.0,
-                0.0,
-                h as f32 / field.height as f32,
-                0.0,
-                0.0,
-            ],
         )?;
         let ring = bitmap(
             context,
@@ -391,15 +419,45 @@ impl Effects {
             b::D2D1_DISPLACEMENTMAP_PROP_SCALE,
             field.scale_px * refraction,
         )?;
+        self.field = (field.width, field.height);
         unsafe {
-            map_border.SetInput(0, &map.cast::<b::ID2D1Image>()?, true);
-            map_scale.SetInput(0, &map_border.GetOutput()?, true);
-            self.displace.SetInput(1, &map_scale.GetOutput()?, true);
-            self.rim.SetInput(1, &ring, true);
-            self.light.SetInput(0, &ring, true);
+            self.map_border.SetInput(0, &map.cast::<b::ID2D1Image>()?, true);
+            self.map_scale.SetInput(0, &self.map_border.GetOutput()?, true);
+            self.displace.SetInput(1, &self.map_scale.GetOutput()?, true);
+            self.ring_scale.SetInput(0, &ring, true);
+            self.rim.SetInput(1, &self.ring_scale.GetOutput()?, true);
+            self.light.SetInput(0, &self.ring_scale.GetOutput()?, true);
         }
-        self.geometry = Some(key);
+        self.stretch(w, h, built)?;
+        self.geometry = Some(Geometry {
+            w,
+            h,
+            built,
+            scale: scale.to_bits(),
+            radius: radius.to_bits(),
+            refraction: refraction.to_bits(),
+        });
         Ok(true)
+    }
+
+    /// Resamples the resident map and ring onto the plate's exact device size. The ring was
+    /// built `built` tall, so its vertical stretch matches the map's.
+    fn stretch(&mut self, w: u32, h: u32, built: u32) -> Result<()> {
+        matrix(
+            &self.map_scale,
+            [
+                w as f32 / self.field.0 as f32,
+                0.0,
+                0.0,
+                h as f32 / self.field.1 as f32,
+                0.0,
+                0.0,
+            ],
+        )?;
+        matrix(
+            &self.ring_scale,
+            [1.0, 0.0, 0.0, h as f32 / built as f32, 0.0, 0.0],
+        )
     }
 
     fn set_light(&mut self, level: f32) -> Result<()> {

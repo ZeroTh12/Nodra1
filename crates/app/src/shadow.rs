@@ -13,6 +13,11 @@ use windows_core::Result;
 
 pub const SHADOW_CLASS: &str = "PecoFence.Shadow";
 
+/// Height/width step (DIPs) the shadow is rendered in while a plate animates its size.
+/// The bitmap is reused inside a step (move-only), so a roll or expand uploads the shadow
+/// a handful of times instead of once per frame.
+const SHADOW_STEP_DIP: f32 = 8.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowStyle {
     /// Gaussian sigma in DIPs.
@@ -434,6 +439,25 @@ impl ShadowWindow {
         if w <= 0 || h <= 0 {
             return;
         }
+        // A height animation moves the plate every frame. Rendering the shadow for each
+        // intermediate size would re-run the render and the upload every frame, so the
+        // shadow follows in quantised steps instead. Rounded down on purpose: the shadow is
+        // behind the plate, so a slightly smaller bitmap hides under the plate and only the
+        // soft outer falloff is a few pixels short, while a larger one would show a shadow
+        // hanging outside the plate edge.
+        let step = (SHADOW_STEP_DIP * scale).round().max(1.0) as i32;
+        let qw = ((w / step) * step).max(step);
+        let qh = ((h / step) * step).max(step);
+        // Anchored at the plate's bottom edge, so the falloff under the plate (the visible
+        // one) stays exact; the short part is at the top, hidden behind the plate.
+        let body = RECT {
+            left: body.left,
+            top: body.bottom - qh,
+            right: body.left + qw,
+            bottom: body.bottom,
+        };
+        let w = qw;
+        let h = qh;
         if self.last == Some((body, dpi)) {
             return;
         }
