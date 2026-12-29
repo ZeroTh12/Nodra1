@@ -8,7 +8,8 @@ param(
   [string]$Python = "python",
   [string]$Repository = "",
   [string]$Iscc = "",
-  [switch]$SkipBuild
+  [switch]$SkipBuild,
+  [switch]$Sign
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -38,7 +39,7 @@ try {
     throw "Package version must match Cargo.toml ($workspaceVersion)"
   }
   if (-not $Repository) { $Repository = $env:GITHUB_REPOSITORY }
-  if (-not $Repository) { $Repository = "DayuanJiang/PecoFence" }
+  if (-not $Repository) { $Repository = "ZeroTh12/Nodra1" }
   if ($Repository -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$' -or $Repository.Split('/')[1] -in @('.', '..')) {
     throw "Repository must be a GitHub owner/repository name"
   }
@@ -68,7 +69,26 @@ try {
   $builtVersion = (Get-Item -LiteralPath (Join-Path $release "pecofence.exe")).VersionInfo.ProductVersion
   if ($builtVersion -cne $Version) { throw "Built app version '$builtVersion' does not match $Version; rebuild with the Windows SDK installed" }
 
+  if ($Sign) {
+    # Sign the release binaries before they are staged, so the portable ZIP and the installer
+    # payload both carry the signed copies. The certificate comes from Cert:\CurrentUser\My or
+    # certs/nodra-codesign.pfx (see scripts/sign-authenticode.ps1).
+    $signTargets = @("pecofence.exe", "pecofence-watchdog.exe", "pecofence-cli.exe") |
+      ForEach-Object { Join-Path $release $_ }
+    & "$PSScriptRoot/sign-authenticode.ps1" -Files ($signTargets -join ';')
+  }
+
   $distRoot = Join-Path $root "dist"
+  if (Test-Path -LiteralPath $distRoot) {
+    # Only the version packaged now may remain in dist: drop previous portable/installer
+    # outputs and their checksums (including older -signed copies) and all staging directories.
+    # The app version was validated above, so a failed build never deletes the previous good dist.
+    Get-ChildItem -LiteralPath $distRoot -File -Force -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -match '^(?:nodra|pecofence)-v.*-x64-(?:portable|setup)' } |
+      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    $oldStaging = Join-Path $distRoot ".staging"
+    if (Test-Path -LiteralPath $oldStaging) { Remove-Item -LiteralPath $oldStaging -Recurse -Force }
+  }
   $stagingRoot = [IO.Path]::GetFullPath((Join-Path $distRoot ".staging"))
   $baseName = "nodra-v$Version-x64"
   $common = Join-Path $stagingRoot "$baseName-common"
@@ -98,6 +118,9 @@ try {
     } else {
       & $Iscc --quiet "--define=PayloadDir=$stage" "--define=AppVersion=$Version" "--define=Repository=$Repository" "--output-dir=$distRoot" "--output-filename=$baseName-setup" packaging/inno/pecofence.iss
       if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
+      if ($Sign) {
+        & "$PSScriptRoot/sign-authenticode.ps1" -Files (Join-Path $distRoot "$baseName-setup.exe")
+      }
       Write-Checksum (Join-Path $distRoot "$baseName-setup.exe")
     }
   }

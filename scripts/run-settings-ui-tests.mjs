@@ -12,17 +12,29 @@ const profile = path.join(root, '.cache', 'ui-test-profile');
 
 function findBrowser() {
   if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
-  const bases = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].filter(Boolean);
-  const relatives = [
-    'Google/Chrome/Application/chrome.exe',
-    'Microsoft/Edge/Application/msedge.exe',
-  ];
-  for (const base of bases) {
-    for (const rel of relatives) {
-      const candidate = path.join(base, rel);
-      if (existsSync(candidate)) return candidate;
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const bases = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].filter(Boolean);
+    for (const base of bases) {
+      candidates.push(path.join(base, 'Google/Chrome/Application/chrome.exe'));
+      candidates.push(path.join(base, 'Microsoft/Edge/Application/msedge.exe'));
     }
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    );
+  } else {
+    candidates.push(
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/snap/bin/chromium',
+    );
   }
+  for (const candidate of candidates) if (existsSync(candidate)) return candidate;
   throw new Error('No Chrome or Edge found; set CHROME_PATH to a Chromium browser executable.');
 }
 
@@ -58,18 +70,20 @@ const url = await new Promise((resolve, reject) => {
 try {
   mkdirSync(profile, { recursive: true });
   const browser = findBrowser();
+  const browserArgs = [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-first-run',
+    '--disable-extensions',
+    `--user-data-dir=${profile}`,
+    '--virtual-time-budget=30000',
+    '--dump-dom',
+    url,
+  ];
+  if (process.platform === 'linux' && process.env.CI) browserArgs.unshift('--no-sandbox');
   const run = spawnSync(
     browser,
-    [
-      '--headless=new',
-      '--disable-gpu',
-      '--no-first-run',
-      '--disable-extensions',
-      `--user-data-dir=${profile}`,
-      '--virtual-time-budget=30000',
-      '--dump-dom',
-      url,
-    ],
+    browserArgs,
     { encoding: 'utf8', timeout: 90000, maxBuffer: 16 * 1024 * 1024 },
   );
   const dom = run.stdout || '';

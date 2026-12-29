@@ -4,7 +4,8 @@ param(
   [string]$TargetDir = "target/package",
   [string]$Python = "python",
   [string]$Repository = "",
-  [switch]$SkipBuild
+  [switch]$SkipBuild,
+  [switch]$Sign
 )
 $ErrorActionPreference = "Stop"
 & "$PSScriptRoot/make-windows.ps1" -Format Portable @PSBoundParameters

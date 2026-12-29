@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.4.0
 
 - **TypeScript 重写设置面板并重设计为现代玻璃风**（本地构建）。设置页从单文件内联脚本迁移为 `ui/src/**/*.ts` 纯 TypeScript 模块（19 个文件）+ 模板 + 4 份 CSS，由 `scripts/build-settings-ui.mjs`（esbuild + tsc）打包为离线单文件 `ui/settings.html`（142.5 → 129.1 KB），保留全部既有 WebView2 协议、DOM id/data-bind 与无障碍契约。视觉重新设计为多层柔光氛围背景 + 三枚漂浮光球、玻璃侧栏与滑动活动指示器、渐变标题、分层玻璃卡片、渐变主控件和页面/卡片入场与微交互；480/704px 紧凑窗口与全部 10 种语言保持无溢出。

@@ -1,0 +1,116 @@
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick:
+    name: Quick checks (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install UI build dependencies
+        run: npm ci
+      - name: TypeScript typecheck and build
+        run: |
+          npm run typecheck:ui
+          npm run build:ui
+          git diff --exit-code -- ui/settings.html
+      - name: Locale and palette checks
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python scripts/check-locales.py
+          python scripts/check-settings-ui-contrast.py
+          python scripts/check-theme-colours.py
+          python scripts/check-theme-contrast.py themes/*.toml
+
+  windows:
+    name: Windows checks, package and installer test
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install UI build dependencies
+        run: npm ci
+      - name: UI checks
+        shell: pwsh
+        run: |
+          npm run typecheck:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- ui/settings.html
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-settings-ui-tests.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Rust format, lint and tests
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Locale, palette and theme checks
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python scripts/check-locales.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-settings-ui-contrast.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-theme-colours.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: ./scripts/setup-inno-ci.ps1
+      - name: Build Windows packages
+        shell: pwsh
+        env:
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+        run: ./scripts/make-windows.ps1 -TargetDir target -Repository $env:PACKAGE_REPOSITORY
+      - name: Package and installer smoke test
+        env:
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+        run: python scripts/test-windows-packaging.py --target-dir target --repository "$env:PACKAGE_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodra-windows-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/nodra-v*-x64-portable.zip
+            dist/nodra-v*-x64-portable.zip.sha256
+            dist/nodra-v*-x64-setup.exe
+            dist/nodra-v*-x64-setup.exe.sha256

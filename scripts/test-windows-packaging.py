@@ -82,12 +82,12 @@ def find_iscc(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/package")
-    parser.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY") or "DayuanJiang/PecoFence")
+    parser.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY") or "ZeroTh12/Nodra1")
     parser.add_argument("--iscc", help="ISCC.exe; default: the ISCC variable, PATH, then common install folders")
     args = parser.parse_args()
     iscc = find_iscc(args.iscc)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    base = f"pecofence-v{version}-x64"
+    base = f"nodra-v{version}-x64"
     dist = ROOT / "dist"
     payload = dist / ".staging" / f"{base}-installed"
     passed = []
@@ -109,7 +109,7 @@ def main():
 
     identity = uuid.uuid4().hex[:12]
     product_id = f"PecoFence.InstallerTest.{identity}"
-    product_name = f"PecoFence Installer Test {identity}"
+    product_name = f"Nodra Installer Test {identity}"
     uninstall_key = UNINSTALL + "\\" + product_id + "_is1"
     run_names = (product_id, product_id + ".legacy")
     stage = ROOT / ".cache" / f"installer-{identity}"
@@ -140,7 +140,7 @@ def main():
             log = stage / (name + ".log")
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
-                if log.is_file() and "PecoFence uninstall cleanup completed" in log.read_text(encoding="utf-8-sig", errors="replace"):
+                if log.is_file() and "Nodra uninstall cleanup completed" in log.read_text(encoding="utf-8-sig", errors="replace"):
                     break
                 time.sleep(0.1)
             else:
@@ -222,7 +222,7 @@ def main():
 
         start_line = f"would start {installed / 'pecofence.exe'}"
         assert "would start" not in log_of("upgrade"), "a plain silent upgrade started the app"
-        exiting = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"],
+        exiting = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(4)"],
                                    startupinfo=HIDDEN)
         setup(new, "update", f"/UPDATE={exiting.pid}")
         assert exiting.poll() is not None, "setup did not wait for the app"

@@ -1,0 +1,154 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify, build and publish ${{ github.ref_name }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME must match Cargo.toml version v$version"
+          }
+          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Releasing Nodra v$version from $env:GITHUB_SHA"
+      - name: Install UI build dependencies
+        run: npm ci
+      - name: Verify project
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          npm run typecheck:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- ui/settings.html
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-settings-ui-tests.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-locales.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-settings-ui-contrast.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-theme-colours.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/release-notes.py --version "$env:RELEASE_VERSION" --out release-notes.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: ./scripts/setup-inno-ci.ps1
+      - name: Build, optionally sign and package
+        shell: pwsh
+        env:
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+          NODRA_SIGN_PFX_BASE64: ${{ secrets.NODRA_SIGN_PFX_BASE64 }}
+          NODRA_SIGN_PFX_PASSWORD: ${{ secrets.NODRA_SIGN_PFX_PASSWORD }}
+        run: |
+          $sign = $false
+          if ($env:NODRA_SIGN_PFX_BASE64 -or $env:NODRA_SIGN_PFX_PASSWORD) {
+            if (-not ($env:NODRA_SIGN_PFX_BASE64 -and $env:NODRA_SIGN_PFX_PASSWORD)) {
+              throw 'Set both NODRA_SIGN_PFX_BASE64 and NODRA_SIGN_PFX_PASSWORD secrets, or neither.'
+            }
+            $sign = $true
+            $pfx = Join-Path $env:RUNNER_TEMP 'nodra-codesign.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:NODRA_SIGN_PFX_BASE64))
+            $password = ConvertTo-SecureString $env:NODRA_SIGN_PFX_PASSWORD -AsPlainText -Force
+            Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password | Out-Null
+            Write-Host 'Code-signing certificate imported from repository secrets.'
+          } else {
+            Write-Host '::notice::NODRA_SIGN_PFX_BASE64 / NODRA_SIGN_PFX_PASSWORD not configured; publishing unsigned binaries.'
+          }
+          $packagingArgs = @('-TargetDir', 'target', '-Repository', $env:PACKAGE_REPOSITORY)
+          if ($sign) { $packagingArgs += '-Sign' }
+          ./scripts/make-windows.ps1 @packagingArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package and installer smoke test
+        env:
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+        run: python scripts/test-windows-packaging.py --target-dir target --repository "$env:PACKAGE_REPOSITORY"
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $env:RELEASE_VERSION
+          $base = "dist/nodra-v$version-x64"
+          $assets = @(
+            "$base-portable.zip",
+            "$base-portable.zip.sha256",
+            "$base-setup.exe",
+            "$base-setup.exe.sha256"
+          )
+          foreach ($asset in $assets) {
+            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
+              throw "Missing release asset: $asset"
+            }
+          }
+          $prerelease = $version.Contains('-')
+          gh release view $tag --repo $env:GH_REPO 2>$null | Out-Null
+          $exists = $LASTEXITCODE -eq 0
+          if ($exists) {
+            $editArgs = @('release', 'edit', $tag, '--repo', $env:GH_REPO,
+              '--title', "Nodra v$version", '--notes-file', 'release-notes.md')
+            if ($prerelease) { $editArgs += @('--prerelease=true', '--latest=false') }
+            else { $editArgs += @('--prerelease=false', '--latest=true') }
+            gh @editArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release upload $tag @assets --repo $env:GH_REPO --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "Updated existing release $tag"
+          } else {
+            if ($prerelease) {
+              gh release create $tag @assets --repo $env:GH_REPO --verify-tag --title "Nodra v$version" --notes-file release-notes.md --prerelease --latest=false
+            } else {
+              gh release create $tag @assets --repo $env:GH_REPO --verify-tag --title "Nodra v$version" --notes-file release-notes.md --latest
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "Published release $tag"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodra-${{ github.ref_name }}-windows
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/nodra-v*-x64-portable.zip
+            dist/nodra-v*-x64-portable.zip.sha256
+            dist/nodra-v*-x64-setup.exe
+            dist/nodra-v*-x64-setup.exe.sha256
+            release-notes.md

@@ -415,7 +415,15 @@ begin
   end;
   for I := 0 to Count - 1 do
     CloseHandle(Processes[I]);
-  Result := True;
+  { A running instance that did not leave through its own close path must not be
+    overwritten: abort before any file is touched, just like an AppMutex refusal. }
+  if CheckForMutexes('{#AppMutexNames}') then begin
+    Log('Nodra is still running; setup stopped before touching any file');
+    if not WizardSilent then
+      MsgBox(FmtMessage(SetupMessage(msgSetupAppRunningError), ['{#ProductName}']), mbError, MB_OK);
+    Result := False;
+  end else
+    Result := True;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
