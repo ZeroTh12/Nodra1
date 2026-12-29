@@ -16086,7 +16086,6 @@ pub struct TTTOOLINFOW {
     pub hinst: HINSTANCE,
     pub lpszText: windows_core::PWSTR,
     pub lParam: LPARAM,
-    pub lpReserved: *mut core::ffi::c_void,
 }
 pub type TYMED = i32;
 pub const TYMED_HGLOBAL: TYMED = 1;

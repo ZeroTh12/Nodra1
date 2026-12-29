@@ -8,14 +8,16 @@ pub struct FenceWindow {
     pub(super) window: Window,
     pub(super) view: Rc<RefCell<Option<FenceViewState>>>,
     pub(super) anchor: AnchorCell,
-    pub(super) _drop_target: Option<DropTargetRegistration>,
+    /// Registered once the first frame is drawn (`WM_APP_REGISTER_DROP`), so `RegisterDragDrop`
+    /// and OLE's drag-drop setup stay off the startup first-frame path.
+    pub(super) drop_target: Rc<RefCell<Option<DropTargetRegistration>>>,
 }
 
 impl Drop for FenceWindow {
     fn drop(&mut self) {
         // RevokeDragDrop needs a live HWND; otherwise OLE keeps its AddRef'd IDropTarget (and
         // with it the view state and the shadow window) forever.
-        self._drop_target.take();
+        let _ = self.drop_target.borrow_mut().take();
         // The uploaded wallpaper crop is keyed by HWND, which Windows may hand to the next
         // window: drop it so a new fence never starts with this one's backdrop.
         if let Ok(guard) = self.view.try_borrow()
@@ -42,9 +44,22 @@ impl FenceWindow {
         expanded_h_px: i32,
         items: Vec<ItemView>,
     ) -> Result<Self> {
+        // Per-window creation stages (`RUST_LOG=pecofence::perf=debug`): what the first frame
+        // of a fence costs, split by step.
+        let start = Instant::now();
+        let mut lap = start;
+        let mut stages: Vec<(&'static str, u128)> = Vec::new();
+        macro_rules! mark {
+            ($name:literal) => {{
+                stages.push(($name, lap.elapsed().as_micros()));
+                lap = Instant::now();
+            }};
+        }
         let view: Rc<RefCell<Option<FenceViewState>>> = Rc::new(RefCell::new(None));
-        let handler = Self::make_handler(ctx, fence_id, view.clone());
+        let drop_target: Rc<RefCell<Option<DropTargetRegistration>>> = Rc::new(RefCell::new(None));
+        let handler = Self::make_handler(ctx, fence_id, view.clone(), drop_target.clone());
         let shadow = ShadowWindow::create(&ctx.shadow_class, ctx.shadow_style.get())?;
+        mark!("shadow_window");
 
         let height = if rolled_up {
             (ctx.theme.borrow().title_height * (monitors::system_dpi().max(96) as f32 / 96.0))
@@ -94,6 +109,7 @@ impl FenceWindow {
             title, ?initial_client, client = ?window.client_size(),
             "initial nonclient layout corrected"
         );
+        mark!("window+frame");
 
         let target = ctx.stack.create_target(hwnd)?;
         let root = ctx.stack.compositor.create_container_visual();
@@ -102,6 +118,7 @@ impl FenceWindow {
         let content_panel = Panel::new(&ctx.stack)?;
         root.children().insert_at_top(&chrome_panel.visual);
         root.children().insert_at_top(&content_panel.visual);
+        mark!("compositor_target+panels");
 
         let dpi = window.dpi().max(96);
         // Re-derive the rolled height with the window's real DPI.
@@ -236,7 +253,6 @@ impl FenceWindow {
             type_ahead: String::new(),
             type_ahead_at: None,
             pending_rename: None,
-            tip: None,
             tip_target: None,
             tip_shown: false,
             tip_hidden_at: None,
@@ -272,6 +288,13 @@ impl FenceWindow {
             swap_gen: 0,
             swap_deadline: None,
             pill_anim: None,
+            ambient: {
+                // A low-end machine animates its glass at 6 Hz instead of 12: it is the only
+                // continuous animation in the app, and on WARP every frame is a CPU pass.
+                let mut ambient = super::ambient::Ambient::default();
+                ambient.set_hz(ctx.tier.ambient_hz);
+                ambient
+            },
             stack: ctx.stack.clone(),
             motion: ctx.motion.clone(),
             frames: ctx.frames.clone(),
@@ -296,41 +319,47 @@ impl FenceWindow {
         }
         state.update_backdrop();
         state.snap_chrome_fades();
+        mark!("state_init+backdrop_crop");
         let (w, h) = window.client_size();
         state.layout_panels(w, h)?;
+        mark!("layout_panels");
         state.redraw()?;
+        mark!("first_draw");
         state.update_shadow();
+        mark!("shadow_bitmap");
         let shadow_hwnd = state.shadow.hwnd();
         *view.borrow_mut() = Some(state);
 
-        let drop_target = DropTargetRegistration::register(
-            hwnd,
-            Box::new(FenceDropHandler {
-                queue: ctx.queue.clone(),
-                view: view.clone(),
-                kind: DropKind::None,
-                behavior: ctx.behavior.clone(),
-                helper: dragdrop::DropTargetHelper::new(),
-                data: None,
-                last_description: None,
-                right_button: false,
-                over_stats: Default::default(),
-                source_volume: None,
-                desktop: None,
-            }),
-        )
-        .map_err(|e| tracing::warn!(error = %e, "RegisterDragDrop failed"))
-        .ok();
-
+        // The drop target is registered on the next message-loop turn, after the first frame is
+        // drawn: `RegisterDragDrop` costs a few milliseconds and no drag can start before the
+        // fence is on screen anyway.
+        mark!("drop_deferred");
+        window::post_message(hwnd, WM_APP_REGISTER_DROP, 0, 0);
+        mark!("post_register_drop");
         if let Some(a) = ctx.anchor.borrow_mut().as_mut() {
             a.register_fence(hwnd, Some(shadow_hwnd));
+        }
+        mark!("anchor_register");
+        let _ = lap;
+        if pecofence_core::brand::var_os("PECOFENCE_PERF").is_some() {
+            let stages: Vec<String> = stages
+                .iter()
+                .map(|(name, us)| format!("{name}={}ms", *us as f64 / 1000.0))
+                .collect();
+            tracing::info!(
+                target: "pecofence::perf",
+                title,
+                total_ms = start.elapsed().as_secs_f64() * 1000.0,
+                stages = %stages.join(" "),
+                "fence create stages"
+            );
         }
         Ok(Self {
             id: fence_id,
             window,
             view,
             anchor: ctx.anchor.clone(),
-            _drop_target: drop_target,
+            drop_target,
         })
     }
 
@@ -571,7 +600,20 @@ impl FenceWindow {
     /// Explicit geometry from the app (layout, snapping, monitor changes) takes precedence over
     /// a running auto-height settle.
     pub fn set_bounds(&self, r: RECT) {
-        self.with_view(|v| v.height_anim = None);
+        self.with_view(|v| {
+            v.height_anim = None;
+            // 布局、吸附、显示器变化把栅栏重新放回屏幕：贴边隐藏状态机必须一起清掉，
+            // 否则它的 home 还停在旧位置，下次滑出 / 滑回会把栅栏挪回旧坐标。
+            if !matches!(v.edge_hide.state, EdgeHide::Idle) {
+                window::kill_timer(self.hwnd(), TIMER_EDGE_HIDE_LINGER);
+                window::kill_timer(self.hwnd(), TIMER_EDGE_HIDE_PROBE);
+                window::kill_timer(self.hwnd(), TIMER_EDGE_HIDE_POLL);
+                v.edge_hide.state = EdgeHide::Idle;
+                v.edge_hide.home = None;
+                v.edge_hide.probe_entered = None;
+                v.edge_hide.tween_started = None;
+            }
+        });
         let _ = self
             .window
             .set_bounds(r.left, r.top, r.right - r.left, r.bottom - r.top);
@@ -1055,7 +1097,19 @@ impl FenceWindow {
                             v.motion
                                 .tween(from, to, motion::FAST, Curve::Decelerate, now)
                         };
-                        v.pill_anim = Some((tween(ox, nx), tween(ow, nw)));
+                        // The underline's hue travels with the line, the long way round when
+                        // the two hues are close (so a near neighbour still visibly shifts).
+                        let from_hue = v.tab_hue_at(o);
+                        let to_hue = v.tab_hue_at(n);
+                        let mut delta = to_hue - from_hue;
+                        if delta.abs() > 0.5 {
+                            delta -= delta.signum();
+                        }
+                        v.pill_anim = Some((
+                            tween(ox, nx),
+                            tween(ow, nw),
+                            tween(from_hue, from_hue + delta),
+                        ));
                         v.frames.request();
                     }
                 }
@@ -1513,6 +1567,15 @@ impl FenceWindow {
         self.with_view(|v| v.locked = on);
     }
 
+    /// `rollUp.edgeHide` was switched off: bring a fence that slid off the screen back to
+    /// where it came from, or it would stay invisible with the setting already off.
+    pub fn reset_edge_hide(&self) {
+        self.with_view(|v| {
+            let hwnd = self.hwnd();
+            v.edge_hide.reset(hwnd);
+        });
+    }
+
     /// Re-reads the window's DPI and relayouts if it drifted (logon-time 96-DPI windows).
     pub fn check_dpi(&self) -> bool {
         let hwnd = self.hwnd();
@@ -1598,6 +1661,40 @@ impl FenceWindow {
             }
             let _ = v.redraw();
         });
+    }
+
+    /// Invalidates the **GPU uploads** of the icons this window shows, keeping the CPU-side
+    /// pixels (`item.icon`) and the guest view state (hover, press, selection, type-ahead).
+    ///
+    /// Used for the view-only repaint a desktop refresh notice asks for: the pictures are still
+    /// correct, so the next draw re-uploads them from the icon cache instead of queueing 109
+    /// fresh shell extractions. `drop_icons` was the previous answer to that notice and made a
+    /// burst of Explorer refreshes cost a full re-extraction of the whole desktop.
+    pub fn invalidate_gpu_icons(&self) {
+        let mut removed = false;
+        self.with_view(|v| {
+            let mut bitmaps = v.bitmaps.borrow_mut();
+            let icons = v.icons.borrow();
+            for item in &v.items {
+                if item.icon_px != 0 {
+                    bitmaps.remove(&icons.draw_key(&item.icon_key, item.icon_px));
+                    removed = true;
+                }
+            }
+            // A removed item still fading out holds a texture under its own draw key, which
+            // this pass cannot reconstruct (the fade stores no pixel size). Its texture stays
+            // until the fade ends and `prune_icons` collects it — bounded by the byte budget.
+            for l in &v.leaving {
+                let _ = &l.icon;
+            }
+        });
+        // A draw is only needed when a texture this window owned actually went: otherwise the
+        // caller's forced repaint already re-fetches on its own.
+        if removed {
+            self.with_view(|v| {
+                let _ = v.redraw();
+            });
+        }
     }
 
     /// Height the window should have when auto-height is on (None when off / rolled).
@@ -1763,10 +1860,9 @@ impl FenceWindow {
         let _ = self.window.recalculate_frame();
         self.with_view(|v| {
             if v.theme.mode != theme.mode {
-                // comctl32 tips take their theme class at creation (DarkMode_Explorer):
-                // rebuild on the next show so a tip never stays dark after a light switch.
+                // The drawn name takes its ink from the theme: drop it so the next hover uses
+                // the new mode.
                 v.hide_tip();
-                v.tip = None;
             }
             if v.theme.liquid_glass != theme.liquid_glass || v.theme.mode != theme.mode {
                 v.glass_dark_text.set(None);
@@ -1813,6 +1909,16 @@ impl FenceWindow {
 
     pub fn redraw(&self) {
         self.with_view(|v| {
+            let _ = v.redraw();
+        });
+    }
+
+    /// The `hoverName` setting changed: drop a name that is on screen and recalculate the
+    /// hover-name bar reservation, then repaint (the bar changes the scrollable viewport).
+    pub fn refresh_hover_name(&self) {
+        self.with_view(|v| {
+            v.hide_tip();
+            v.content_busy = true;
             let _ = v.redraw();
         });
     }

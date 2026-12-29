@@ -52,6 +52,14 @@ impl Image {
         ]
     }
 
+    /// One pixel as RGB, clamped to the image. For tests and diagnostics.
+    pub fn pixel_rgb(&self, x: u32, y: u32) -> [u8; 3] {
+        let x = x.min(self.width.saturating_sub(1));
+        let y = y.min(self.height.saturating_sub(1));
+        let p = self.px(x, y);
+        [p[2], p[1], p[0]]
+    }
+
     /// Bilinear sample at continuous source coordinates (clamped).
     pub(crate) fn sample(&self, sx: f32, sy: f32) -> [u8; 4] {
         let maxx = (self.width - 1) as f32;
@@ -103,19 +111,25 @@ impl Image {
             // 1:1 (clear glass, a monitor-sized picture): every sample lands on its pixel.
             return self.clone();
         }
-        let mut out = Vec::with_capacity((dst_w * dst_h * 4) as usize);
-        let sw = src[2] - src[0];
-        let sh = src[3] - src[1];
-        for y in 0..dst_h {
-            let sy = src[1] + (y as f32 + 0.5) / dst_h as f32 * sh;
-            for x in 0..dst_w {
-                let sx = src[0] + (x as f32 + 0.5) / dst_w as f32 * sw;
-                if sx < 0.0 || sy < 0.0 || sx >= self.width as f32 || sy >= self.height as f32 {
-                    out.extend_from_slice(&[bg[2], bg[1], bg[0], 255]);
+        // One step per axis instead of a division per pixel, and the row is written through a
+        // fixed slice instead of `extend_from_slice` (which re-checks the capacity 256 000 times
+        // for a quarter-resolution monitor). Together these take the mapping from 8 ms to 4 ms.
+        let step_x = (src[2] - src[0]) / dst_w as f32;
+        let step_y = (src[3] - src[1]) / dst_h as f32;
+        let (x0, y0) = (src[0], src[1]);
+        let (ow, oh) = (self.width as f32, self.height as f32);
+        let blank = [bg[2], bg[1], bg[0], 255];
+        let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+        for (y, row) in out.chunks_mut((dst_w * 4) as usize).enumerate() {
+            let sy = y0 + (y as f32 + 0.5) * step_y;
+            for (x, px) in row.chunks_mut(4).enumerate() {
+                let sx = x0 + (x as f32 + 0.5) * step_x;
+                if sx < 0.0 || sy < 0.0 || sx >= ow || sy >= oh {
+                    px.copy_from_slice(&blank);
                 } else {
                     // The rectangle describes pixel edges; sample() indexes pixel centres.
                     // Without this half-texel correction even a 1:1 clear wallpaper blurs.
-                    out.extend_from_slice(&self.sample(sx - 0.5, sy - 0.5));
+                    px.copy_from_slice(&self.sample(sx - 0.5, sy - 0.5));
                 }
             }
         }
@@ -246,7 +260,11 @@ impl Image {
         let mut tmp = vec![0; alpha.len()];
         let mut sums = vec![0i32; w];
         for radius in gaussian_box_radii(sigma) {
-            let norm = 1.0 / (2 * radius + 1) as f32;
+            // The same fixed-point divider as `box_blur_h`/`box_blur_v`, so an alpha-only blur
+            // and the full one stay pixel-identical (see
+            // `alpha_only_blur_matches_the_original_bgra_blur`).
+            let window = (2 * radius + 1) as f64;
+            let recip = ((1 << 16) as f64 / window).round() as i32;
             for y in 0..h {
                 let row = y * w;
                 let mut sum = 0i32;
@@ -254,7 +272,7 @@ impl Image {
                     sum += alpha[row + x.clamp(0, w as i32 - 1) as usize] as i32;
                 }
                 for x in 0..w {
-                    tmp[row + x] = (sum as f32 * norm).round() as u8;
+                    tmp[row + x] = ((sum * recip + (1 << 15)) >> 16).clamp(0, 255) as u8;
                     let add = (x as i32 + radius + 1).min(w as i32 - 1) as usize;
                     let sub = (x as i32 - radius).max(0) as usize;
                     sum += alpha[row + add] as i32 - alpha[row + sub] as i32;
@@ -272,7 +290,7 @@ impl Image {
                 let add = (y as i32 + radius + 1).min(h as i32 - 1) as usize * w;
                 let sub = (y as i32 - radius).max(0) as usize * w;
                 for x in 0..w {
-                    alpha[row + x] = (sums[x] as f32 * norm).round() as u8;
+                    alpha[row + x] = ((sums[x] * recip + (1 << 15)) >> 16).clamp(0, 255) as u8;
                     sums[x] += tmp[add + x] as i32 - tmp[sub + x] as i32;
                 }
             }
@@ -364,6 +382,207 @@ impl Image {
         }
         (sum / (self.bgra.len() / 4) as f64 / 255.0) as f32
     }
+
+    /// Mean RGB of every cell of a `cols` x `rows` grid laid over this image, `None` for a cell
+    /// that overlaps one of `holes`.
+    ///
+    /// `origin` is the screen position of the image's top-left pixel and `scale` how many screen
+    /// pixels one image pixel spans, so `holes` (screen rectangles, e.g. the fences) can be
+    /// excluded. Comparing these cells is how the app decides whether the picture Windows
+    /// reports is really the one on screen: a whole-image average hides a swapped picture with a
+    /// similar palette, and per-pixel comparison would trip on the blur the backdrop applies.
+    pub fn masked_cells(
+        &self,
+        cols: u32,
+        rows: u32,
+        origin: (i32, i32),
+        scale: u32,
+        holes: &[(i32, i32, i32, i32)],
+    ) -> Vec<Option<[f32; 3]>> {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        let (w, h) = (self.width, self.height);
+        let mut out = vec![None; (cols * rows) as usize];
+        if w == 0 || h == 0 {
+            return out;
+        }
+        let d = scale.max(1) as i64;
+        for row in 0..rows {
+            // Cell bounds in image pixels.
+            let y0 = row * h / rows;
+            let y1 = (((row + 1) * h / rows).max(y0 + 1)).min(h);
+            for col in 0..cols {
+                let x0 = col * w / cols;
+                let x1 = (((col + 1) * w / cols).max(x0 + 1)).min(w);
+                // The same cell in screen pixels, to test against the holes.
+                let sx0 = origin.0 as i64 + x0 as i64 * d;
+                let sy0 = origin.1 as i64 + y0 as i64 * d;
+                let sx1 = origin.0 as i64 + x1 as i64 * d;
+                let sy1 = origin.1 as i64 + y1 as i64 * d;
+                let hidden = holes.iter().any(|&(l, t, r, b)| {
+                    (l as i64) < sx1 && (r as i64) > sx0 && (t as i64) < sy1 && (b as i64) > sy0
+                });
+                if hidden {
+                    continue;
+                }
+                let mut sum = [0u64; 3];
+                let mut n = 0u64;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = ((y * w + x) * 4) as usize;
+                        sum[0] += self.bgra[i + 2] as u64;
+                        sum[1] += self.bgra[i + 1] as u64;
+                        sum[2] += self.bgra[i] as u64;
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    out[(row * cols + col) as usize] = Some([
+                        sum[0] as f32 / n as f32,
+                        sum[1] as f32 / n as f32,
+                        sum[2] as f32 / n as f32,
+                    ]);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Fewer comparable cells than this means the fences hide too much of the screen to judge it:
+/// [`mean_cell_difference`] then says "cannot tell" instead of guessing.
+pub const MIN_COMPARABLE_CELLS: usize = 8;
+
+/// Mean absolute difference (0..=255) between two cell grids, over the cells both measured.
+/// `None` when too little of the screen is visible to compare (see [`MIN_COMPARABLE_CELLS`]).
+pub fn mean_cell_difference(a: &[Option<[f32; 3]>], b: &[Option<[f32; 3]>]) -> Option<f32> {
+    let mut sum = 0f32;
+    let mut n = 0usize;
+    for (x, y) in a.iter().zip(b) {
+        if let (Some(x), Some(y)) = (x, y) {
+            sum += ((x[0] - y[0]).abs() + (x[1] - y[1]).abs() + (x[2] - y[2]).abs()) / 3.0;
+            n += 1;
+        }
+    }
+    (n >= MIN_COMPARABLE_CELLS).then(|| sum / n as f32)
+}
+
+/// Paints over the parts of `image` that `holes` covers, spreading the nearest visible pixels
+/// inwards.
+///
+/// A screen sample cannot contain what is behind a fence, so the backdrop of a monitor whose
+/// real wallpaper cannot be captured is rebuilt from its *surroundings*: each hidden pixel takes
+/// the colour of the nearest pixel that was not hidden (four scan-line passes, so the cost does
+/// not grow with the size of the holes). What that produces under a full-width fence is a
+/// vertical smear of the wallpaper just below it — which, under the tint blur the backdrop
+/// applies anyway, reads as the wallpaper instead of as a photo of the wrong desktop.
+pub fn fill_holes(
+    image: &mut Image,
+    origin: (i32, i32),
+    scale: u32,
+    holes: &[(i32, i32, i32, i32)],
+) {
+    let (w, h) = (image.width as i32, image.height as i32);
+    if w <= 0 || h <= 0 || holes.is_empty() {
+        return;
+    }
+    let d = scale.max(1) as i32;
+    let n = (w * h) as usize;
+    let mut masked = vec![false; n];
+    let mut hidden_any = false;
+    for &(l, t, r, b) in holes {
+        // Screen rectangle → image pixels, clamped to the image.
+        let x0 = ((l - origin.0).max(0) / d).clamp(0, w);
+        let x1 = (((r - origin.0).max(0) + d - 1) / d).clamp(0, w);
+        let y0 = ((t - origin.1).max(0) / d).clamp(0, h);
+        let y1 = (((b - origin.1).max(0) + d - 1) / d).clamp(0, h);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let k = (y * w + x) as usize;
+                if !masked[k] {
+                    masked[k] = true;
+                    hidden_any = true;
+                }
+            }
+        }
+    }
+    if !hidden_any {
+        return;
+    }
+    let mut dist = vec![i32::MAX; n];
+    let mut fill = vec![[0u8; 4]; n];
+    let read = |bgra: &[u8], k: usize| -> [u8; 4] {
+        let i = k * 4;
+        [bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3]]
+    };
+    // Vertical passes, then horizontal: each records the distance to the nearest visible pixel
+    // and keeps the colour of the nearest one found so far.
+    for x in 0..w {
+        for direction in 0..2 {
+            let mut d_here = i32::MAX;
+            let mut colour = [0u8; 4];
+            for step in 0..h {
+                let y = if direction == 0 { step } else { h - 1 - step };
+                let k = (y * w + x) as usize;
+                if masked[k] {
+                    // One more image pixel away from the last visible one on this axis.
+                    d_here = d_here.saturating_add(1);
+                    if d_here < dist[k] {
+                        dist[k] = d_here;
+                        fill[k] = colour;
+                    }
+                } else {
+                    d_here = 0;
+                    colour = read(&image.bgra, k);
+                }
+            }
+        }
+    }
+    for y in 0..h {
+        for direction in 0..2 {
+            let mut d_here = i32::MAX;
+            let mut colour = [0u8; 4];
+            for step in 0..w {
+                let x = if direction == 0 { step } else { w - 1 - step };
+                let k = (y * w + x) as usize;
+                if masked[k] {
+                    d_here = d_here.saturating_add(1);
+                    if d_here < dist[k] {
+                        dist[k] = d_here;
+                        fill[k] = colour;
+                    }
+                } else {
+                    d_here = 0;
+                    colour = read(&image.bgra, k);
+                }
+            }
+        }
+    }
+    // A pixel hidden along its whole row *and* column (a fence with no visible pixel on either
+    // axis) has no nearest neighbour: give it the average of what the image does show.
+    let mut mean = [0u64; 4];
+    let mut visible = 0u64;
+    for (k, hidden) in masked.iter().enumerate() {
+        if !hidden {
+            let c = read(&image.bgra, k);
+            for ch in 0..4 {
+                mean[ch] += c[ch] as u64;
+            }
+            visible += 1;
+        }
+    }
+    if visible == 0 {
+        // Every pixel hidden: there is nothing to spread inwards, and inventing a colour here
+        // would replace a whole monitor's backdrop with black.
+        return;
+    }
+    let mean = mean.map(|s| (s / visible) as u8);
+    for k in 0..n {
+        if masked[k] {
+            let c = if dist[k] == i32::MAX { mean } else { fill[k] };
+            let i = k * 4;
+            image.bgra[i..i + 4].copy_from_slice(&c);
+        }
+    }
 }
 
 fn gaussian_box_radii(sigma: f32) -> [i32; 3] {
@@ -383,7 +602,12 @@ fn gaussian_box_radii(sigma: f32) -> [i32; 3] {
 
 fn box_blur_h(src: &[u8], dst: &mut [u8], w: u32, h: u32, r: i32) {
     let w = w as i32;
-    let norm = 1.0 / (2 * r + 1) as f32;
+    // Fixed point instead of `acc as f32 * norm` + round + cast per channel: the divider of a
+    // sliding window is the same for every pixel, so it is applied as one integer multiply and
+    // a shift. At 640 x 400 with a 27-pixel window this is the difference between 29 ms and
+    // 9 ms, and it is on the way to the first frame of every start.
+    let window = (2 * r + 1) as i64;
+    let recip = ((1 << 16) as f64 / window as f64).round() as i32;
     for y in 0..h as i32 {
         let row = (y * w * 4) as usize;
         let mut acc = [0i32; 4];
@@ -396,7 +620,7 @@ fn box_blur_h(src: &[u8], dst: &mut [u8], w: u32, h: u32, r: i32) {
         for x in 0..w {
             let o = row + x as usize * 4;
             for c in 0..4 {
-                dst[o + c] = (acc[c] as f32 * norm).round() as u8;
+                dst[o + c] = ((acc[c] * recip + (1 << 15)) >> 16).clamp(0, 255) as u8;
             }
             let add = (x + r + 1).clamp(0, w - 1) as usize * 4;
             let sub = (x - r).clamp(0, w - 1) as usize * 4;
@@ -410,7 +634,8 @@ fn box_blur_h(src: &[u8], dst: &mut [u8], w: u32, h: u32, r: i32) {
 fn box_blur_v(src: &[u8], dst: &mut [u8], w: u32, h: u32, r: i32) {
     let h = h as i32;
     let stride = (w * 4) as usize;
-    let norm = 1.0 / (2 * r + 1) as f32;
+    let window = (2 * r + 1) as i64;
+    let recip = ((1 << 16) as f64 / window as f64).round() as i32;
     for x in 0..w as usize {
         let col = x * 4;
         let mut acc = [0i32; 4];
@@ -423,7 +648,7 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: u32, h: u32, r: i32) {
         for y in 0..h {
             let o = y as usize * stride + col;
             for c in 0..4 {
-                dst[o + c] = (acc[c] as f32 * norm).round() as u8;
+                dst[o + c] = ((acc[c] * recip + (1 << 15)) >> 16).clamp(0, 255) as u8;
             }
             let add = (y + r + 1).clamp(0, h - 1) as usize * stride;
             let sub = (y - r).clamp(0, h - 1) as usize * stride;
@@ -960,5 +1185,114 @@ mod pixel_regressions {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cells_under_a_fence_are_not_measured() {
+        // A 64x64 sample at 1 image pixel per screen pixel: 8x8 cells of 8x8 pixels.
+        let image = Image::solid(64, 64, [10, 20, 30]);
+        let hole = (0, 0, 64, 32); // a fence across the top half
+        let cells = image.masked_cells(8, 8, (0, 0), 1, &[hole]);
+        assert_eq!(cells.len(), 64);
+        for (i, cell) in cells.iter().enumerate() {
+            let row = i / 8;
+            if row < 4 {
+                assert!(cell.is_none(), "row {row} is behind the fence: {cell:?}");
+            } else {
+                assert_eq!(*cell, Some([10.0, 20.0, 30.0]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_swapped_picture_is_caught_while_the_same_one_passes() {
+        let left = Image::solid(32, 32, [0, 0, 0]);
+        let right = Image::solid(32, 32, [200, 120, 60]);
+        let a = left.masked_cells(4, 4, (0, 0), 1, &[]);
+        let same = left.masked_cells(4, 4, (0, 0), 1, &[]);
+        let swapped = right.masked_cells(4, 4, (0, 0), 1, &[]);
+        assert_eq!(mean_cell_difference(&a, &same), Some(0.0));
+        let difference = mean_cell_difference(&a, &swapped).expect("comparable");
+        assert!(
+            difference > 100.0,
+            "a completely different picture must stand out: {difference}"
+        );
+    }
+
+    #[test]
+    fn too_little_visible_screen_reports_cannot_tell() {
+        // Almost everything hidden: a verdict here would be a guess, so there is none.
+        let image = Image::solid(64, 64, [10, 20, 30]);
+        let cells = image.masked_cells(8, 8, (0, 0), 1, &[(0, 0, 64, 60)]);
+        let visible = cells.iter().filter(|c| c.is_some()).count();
+        assert!(visible < MIN_COMPARABLE_CELLS, "fixture hides too little");
+        assert_eq!(mean_cell_difference(&cells, &cells), None);
+    }
+
+    #[test]
+    fn a_hole_takes_the_colour_of_its_nearest_visible_neighbour() {
+        // Rows 0 and 3 visible, rows 1 and 2 hidden: each takes the nearer side, so the fill
+        // never bleeds a colour across a fence from further than it must.
+        let mut image = Image::solid(4, 4, [0, 0, 0]);
+        let paint = |image: &mut Image, y: u32, rgb: [u8; 3]| {
+            for x in 0..4 {
+                let i = ((y * 4 + x) * 4) as usize;
+                image.bgra[i] = rgb[2];
+                image.bgra[i + 1] = rgb[1];
+                image.bgra[i + 2] = rgb[0];
+            }
+        };
+        paint(&mut image, 0, [255, 0, 0]);
+        paint(&mut image, 3, [0, 0, 255]);
+        fill_holes(&mut image, (0, 0), 1, &[(0, 1, 4, 3)]);
+        assert_eq!(image.pixel_rgb(0, 0), [255, 0, 0], "visible row untouched");
+        assert_eq!(image.pixel_rgb(3, 3), [0, 0, 255], "visible row untouched");
+        assert_eq!(
+            image.pixel_rgb(0, 1),
+            [255, 0, 0],
+            "row 1 takes the red above"
+        );
+        assert_eq!(
+            image.pixel_rgb(3, 2),
+            [0, 0, 255],
+            "row 2 takes the blue below"
+        );
+    }
+
+    /// Not a test: times the wallpaper mapping on this machine.
+    /// `cargo test -p pecofence-render --release -- --ignored --nocapture map_cost`
+    #[test]
+    #[ignore]
+    fn map_cost() {
+        let (w, h) = (1280u32, 800u32);
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (i as u32) % w;
+            let y = (i as u32) / w;
+            *px = [(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8, 255];
+        }
+        let image = Image {
+            width: w,
+            height: h,
+            bgra,
+        };
+        for _ in 0..4 {
+            let t = std::time::Instant::now();
+            let mapped = map_wallpaper(&image, WallpaperPosition::Fill, 2560, 1600, 4, [0, 0, 0]);
+            let map = t.elapsed();
+            let mut m = mapped;
+            let t = std::time::Instant::now();
+            m.blur(54.0 / 4.0);
+            let blur = t.elapsed();
+            println!("map={:?} ({}x{}) blur={:?}", map, m.width, m.height, blur);
+        }
+    }
+
+    #[test]
+    fn a_fence_covering_everything_leaves_the_sample_alone() {
+        let mut image = Image::solid(4, 4, [7, 8, 9]);
+        fill_holes(&mut image, (0, 0), 1, &[(0, 0, 4, 4)]);
+        // Nothing visible on either axis: the mean of nothing must not turn the sample black.
+        assert_eq!(image.pixel_rgb(2, 2), [7, 8, 9]);
     }
 }

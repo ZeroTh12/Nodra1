@@ -10,9 +10,15 @@ pub(super) static TEST_FAILING_RECOVERIES: std::sync::atomic::AtomicU32 =
 
 /// GPU memory (dedicated plus shared) this process may gain over its baseline before an idle
 /// point rebuilds the render stack to hand it back (`hand_back_gpu_memory`).
-const GPU_REBUILD_GROWTH: u64 = 64 << 20;
-/// The shortest time between two of those rebuilds.
-const GPU_REBUILD_MIN_GAP: Duration = Duration::from_secs(300);
+///
+/// 128 MB (was 64 MB): a rebuild recreates the D3D/D2D/Composition devices, clears every icon
+/// bitmap and recreates every window surface, synchronously on the UI thread. A logged session
+/// hit it 10 times, once for 1965 ms — far more costly than the memory it returned. The higher
+/// bar keeps the safety net without freezing the desktop every few minutes.
+const GPU_REBUILD_GROWTH: u64 = 128 << 20;
+/// The shortest time between two of those rebuilds. 900 s (was 300 s) for the same reason:
+/// handing back GPU memory must never be felt as a stutter during normal use.
+const GPU_REBUILD_MIN_GAP: Duration = Duration::from_secs(900);
 
 impl App {
     /// A fence window that is no longer needed (deleted, merged into another window as a tab)
@@ -76,6 +82,12 @@ impl App {
     }
 
     /// A new GPU device, then new surfaces for every window, redrawn at once.
+    ///
+    /// This is a **synchronous** D3D + D2D + Composition rebuild on the UI thread, and one
+    /// logged session paid 1965 ms for it (the driver blocked inside `create_gpu`). The bounded
+    /// bitmap cache now makes it stop being routine, but it must also never happen at a moment
+    /// the user can see: `hand_back_gpu_memory` only calls it from an idle point with no
+    /// animation running, and any fence still moving postpones it.
     fn rebuild_render_stack(&mut self) -> windows_core::Result<()> {
         self.rebuild_stack()?;
         self.ctx.bitmaps.borrow_mut().clear();
@@ -229,6 +241,24 @@ impl App {
                 .gpu_rebuilt
                 .is_some_and(|t| t.elapsed() < GPU_REBUILD_MIN_GAP)
         {
+            return;
+        }
+        // Cheap pass first: the bounded bitmap cache may simply hold textures nobody draws any
+        // more. Dropping those and trimming the device often gets back under the growth bar
+        // without paying for a new D3D/D2D/Composition stack.
+        self.prune_icons();
+        self.ctx.bitmaps.borrow_mut().prune_wallpapers();
+        self.ctx.stack.trim();
+        let Some((local, shared)) = self.ctx.stack.gpu_memory() else {
+            return;
+        };
+        let after_trim = local + shared;
+        if after_trim < baseline.saturating_add(GPU_REBUILD_GROWTH) {
+            tracing::debug!(
+                before_mb = mb(used),
+                after_mb = mb(after_trim),
+                "GPU memory back under the bar after a prune and trim; no rebuild"
+            );
             return;
         }
         let started = Instant::now();

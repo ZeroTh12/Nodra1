@@ -11,6 +11,9 @@ const SETTLE_MS: u64 = 2_000;
 /// Starts a monitor's part of a backdrop signature whose backdrop shows a live wallpaper's
 /// capture (no path holds `|`).
 pub(super) const LIVE_MARK: &str = "|live@";
+/// Starts a monitor's part of a backdrop signature whose backdrop shows a sample of the screen
+/// rather than the picture Windows reports (see `ScreenSample`).
+pub(super) const SCREEN_MARK: &str = "|screen@";
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct RefreshSchedule {
@@ -142,8 +145,17 @@ impl BackdropCache {
     }
 
     pub(super) fn remove(&mut self, signature: &str) {
-        if let Some(index) = self.position(signature) {
-            self.bytes -= self.entries.remove(index).unwrap().bytes;
+        if let Some(index) = self.position(signature)
+            && let Some(entry) = self.entries.remove(index)
+        {
+            // Saturating: `bytes` tracks the cached total, and a stale accounting must never
+            // underflow (a panic in debug, a wraparound in release) on a background tick. Keep
+            // a debug-only assertion so a real accounting bug stays visible in test builds.
+            debug_assert!(
+                self.bytes >= entry.bytes,
+                "backdrop byte accounting underflow"
+            );
+            self.bytes = self.bytes.saturating_sub(entry.bytes);
         }
     }
 
@@ -176,7 +188,11 @@ impl BackdropCache {
         let bytes = Self::set_bytes(&backdrops);
         // Very large monitor sets can still be displayed without retaining another copy. A
         // live wallpaper's capture is never shown again once replaced.
-        if self.max_entries == 0 || bytes > self.max_bytes || signature.contains(LIVE_MARK) {
+        if self.max_entries == 0
+            || bytes > self.max_bytes
+            || signature.contains(LIVE_MARK)
+            || signature.contains(SCREEN_MARK)
+        {
             return;
         }
         while self.entries.len() >= self.max_entries || self.bytes + bytes > self.max_bytes {

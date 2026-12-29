@@ -283,6 +283,8 @@ impl SettingsHost {
         })
     }
 
+    /// The window itself, for a caller that needs its rect: the backdrop probe keeps the
+    /// screen under it out of the wallpaper sample, since it is not the desktop either.
     pub fn hwnd(&self) -> HWND {
         self.window.hwnd()
     }

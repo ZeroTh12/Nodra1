@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LANGUAGES = ("en", "ja", "zh-TW", "ko", "de", "fr", "es", "pt-BR", "ru")
 CJK = re.compile(r"[\u3400-\u9fff]")
-LITERAL = r'"(?:\\.|[^"\\])*"'
+LITERAL = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
 
 
 class StaticMessages(HTMLParser):
@@ -43,12 +43,16 @@ class StaticMessages(HTMLParser):
 
 
 def source_keys():
-    html = (ROOT / "ui/settings.html").read_text(encoding="utf-8")
+    html = (ROOT / "ui/index.html").read_text(encoding="utf-8")
     static = StaticMessages()
     static.feed(html)
     keys = static.keys
-    for match in re.finditer(r"\b(?:t|tf)\(\s*(" + LITERAL + ")", html):
-        keys.add(ast.literal_eval(match[1]))
+    # The settings page is authored in TypeScript under ui/src; the generated settings.html is
+    # minified, so translation calls are read from the sources (and the template markup above).
+    for path in sorted((ROOT / "ui/src").rglob("*.ts")):
+        source = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"\b(?:t|tf)\(\s*(" + LITERAL + ")", source):
+            keys.add(ast.literal_eval(match[1]))
     for path in (ROOT / "crates").rglob("*.rs"):
         if path.name in ("bindings.rs", "gpu_bindings.rs"):
             continue

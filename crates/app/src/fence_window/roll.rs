@@ -44,7 +44,12 @@ pub(super) fn show_with_fade(view: &ViewCell, hwnd: HWND, entrance: bool) {
             Some(v) if v.retired => return,
             // Visible and not mid fade-out: nothing to do.
             Some(v) if visible && v.vis_fade.is_none() => return,
-            Some(v) => v.prepare_fade_in(entrance),
+            Some(v) => {
+                // The slow breath resumes from its resting point instead of wherever it was
+                // when the window hid, so a re-shown fence does not open mid-pulse.
+                v.ambient.reset();
+                v.prepare_fade_in(entrance)
+            }
             None => false,
         }
     };

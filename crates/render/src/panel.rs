@@ -2,8 +2,10 @@
 //! in device-independent pixels.
 
 use crate::comp;
+use crate::snow::SnowLayer;
 use crate::stack::RenderStack;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::ptr;
 use windows_canvas::{
     DrawingSession, ID2D1DeviceContext, Matrix3x2, Rect, check_device_lost, is_device_lost,
 };
@@ -47,6 +49,60 @@ thread_local! {
     /// waiting for the composition commit, each with the commit batch of that update.
     static RETIRED: RefCell<Vec<(CompositionDrawingSurface, comp::CompositionCommitBatch)>> =
         const { RefCell::new(Vec::new()) };
+    /// The panel whose surface is being drawn on this thread. Theme renderers that layer GPU
+    /// visuals next to the panel surface use it as their compositor host.
+    static ACTIVE_PANEL: Cell<*const Panel> = const { Cell::new(ptr::null()) };
+}
+
+/// Compositor-side resources owned by the panel currently on the draw stack, handed to the theme
+/// renderer for the duration of one draw.
+pub(crate) struct ThemeHost<'a> {
+    pub compositor: &'a Compositor,
+    pub graphics: &'a CompositionGraphicsDevice,
+    pub raw_compositor: &'a comp::Compositor,
+    pub visual: &'a SpriteVisual,
+    pub layer: &'a RefCell<Option<SnowLayer>>,
+    pub pending_snow: &'a RefCell<Option<crate::snow::PendingSnow>>,
+    pub snow_failed: &'a Cell<bool>,
+    pub generation: u32,
+}
+
+struct ActivePanelGuard(*const Panel);
+
+impl Drop for ActivePanelGuard {
+    fn drop(&mut self) {
+        ACTIVE_PANEL.with(|active| active.set(self.0));
+    }
+}
+
+/// Runs `f` with the panel that is currently being drawn, if any (no panel for offline
+/// `RenderTarget` draws).
+pub(crate) fn with_theme_host<R>(f: impl FnOnce(ThemeHost<'_>) -> R) -> Option<R> {
+    let ptr = ACTIVE_PANEL.with(Cell::get);
+    if ptr.is_null() {
+        return None;
+    }
+    // The pointer is only set for the synchronous duration of `Panel::draw_ex` on this thread.
+    let panel = unsafe { &*ptr };
+    Some(f(ThemeHost {
+        compositor: &panel.compositor,
+        graphics: &panel.graphics,
+        raw_compositor: &panel.raw_compositor,
+        visual: &panel.visual,
+        layer: &panel.theme_layer,
+        pending_snow: &panel.pending_snow,
+        snow_failed: &panel.snow_gpu_failed,
+        generation: panel.device_generation,
+    }))
+}
+
+/// Drops the GPU theme layer of the panel being drawn, if it has one.
+pub(crate) fn clear_theme_layer() {
+    with_theme_host(|host| {
+        host.layer.borrow_mut().take();
+        host.pending_snow.borrow_mut().take();
+        host.snow_failed.set(false);
+    });
 }
 
 /// Releases the retired surfaces whose last update has been committed.
@@ -69,6 +125,14 @@ pub struct Panel {
     raw_compositor: comp::Compositor,
     /// The commit batch of the last draw; until it has ended, that update is still pending.
     drawn_in: RefCell<Option<comp::CompositionCommitBatch>>,
+    /// GPU-side theme visuals (animated snow, ...) composited next to this surface.
+    pub(crate) theme_layer: RefCell<Option<SnowLayer>>,
+    /// Theme layer work queued by a draw: surface uploads/BeginDraw cannot nest inside the
+    /// panel's own BeginDraw/EndDraw, so it runs right after this panel's EndDraw.
+    pub(crate) pending_snow: RefCell<Option<crate::snow::PendingSnow>>,
+    pub(crate) snow_gpu_failed: Cell<bool>,
+    /// Graphics device generation the panel (and its theme layer) belongs to.
+    device_generation: u32,
 }
 
 impl Panel {
@@ -86,6 +150,10 @@ impl Panel {
             compositor: stack.compositor.clone(),
             raw_compositor: stack.compositor.as_raw().cast()?,
             drawn_in: RefCell::new(None),
+            theme_layer: RefCell::new(None),
+            pending_snow: RefCell::new(None),
+            snow_gpu_failed: Cell::new(false),
+            device_generation: stack.device_generation(),
         })
     }
 
@@ -96,6 +164,10 @@ impl Panel {
     /// Replaces the backing surface with one from the (rebuilt) graphics device, keeping the
     /// visual in place. Contents must be redrawn afterwards.
     pub fn recreate(&mut self, stack: &RenderStack) -> Result<()> {
+        self.theme_layer.get_mut().take();
+        self.pending_snow.get_mut().take();
+        self.snow_gpu_failed.set(false);
+        self.device_generation = stack.device_generation();
         let surface = stack
             .graphics()
             .create_drawing_surface(self.width_px as f32, self.height_px as f32)?;
@@ -177,6 +249,8 @@ impl Panel {
             Err(e) => return Err(e),
         };
         let guard = EndDrawGuard(&self.surface);
+        let previous_panel = ACTIVE_PANEL.with(|active| active.replace(self as *const Panel));
+        let _active = ActivePanelGuard(previous_panel);
         release_retired_surfaces();
         *self.drawn_in.borrow_mut() = self
             .raw_compositor
@@ -201,6 +275,9 @@ impl Panel {
         };
         std::mem::forget(guard);
         let end_result = self.surface.end_draw();
+        if end_result.is_ok() {
+            crate::snow::flush_pending();
+        }
         crate::stack::note_draw();
         if check_device_lost(&draw_result) || check_device_lost(&end_result) {
             return Ok(false);

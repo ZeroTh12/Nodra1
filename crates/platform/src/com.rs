@@ -6,7 +6,9 @@ use windows_core::Result;
 /// Keeps OLE initialized (single-threaded apartment) on the current thread.
 ///
 /// Must be created on the UI thread **before** the composition dispatcher queue and
-/// before any WebView2 environment, so that `RegisterDragDrop` works.
+/// before any WebView2 environment, so that `RegisterDragDrop` works. `OleInitialize`
+/// (mostly `CoInitializeEx`) measured ~30 ms on the baseline machine; moving it after the
+/// renderer is not possible because the dispatcher queue needs the STA first.
 pub struct OleGuard(());
 
 impl OleGuard {

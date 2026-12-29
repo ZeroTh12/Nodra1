@@ -246,7 +246,7 @@ pub(super) fn on_ncmousemove(
             && !menu_open.get()
             && !peek_armed.replace(true)
         {
-            window::set_timer(hwnd, TIMER_PEEK_OPEN, Tooltip::hover_delay_ms());
+            window::set_timer(hwnd, TIMER_PEEK_OPEN, hover_delay_ms());
         }
         if v.peeking {
             window::kill_timer(hwnd, TIMER_PEEK_CLOSE);
@@ -838,12 +838,15 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
     // Above the rows: the title row, nothing beside a left tab column.
     let title_h = v.head_px();
     let slack = FIT_SLACK_PX as f32;
+    // The dedicated hover-name bar at the bottom of the content surface adds its height to the
+    // fixed part of the row rhythm, so whole-row snapping keeps the bar clear.
+    let bar_h = v.hover_name_bar_dip() * scale;
     // Rows (List / Details): rows below the title (+ fixed header), free width.
     let (cols, rows, min_w) = match v.row_metrics() {
         Some(rm) => (
             None,
             Cells {
-                fixed: title_h as f32 + (rm.header_h + rm.pad_y * 2.0) * scale + slack,
+                fixed: title_h as f32 + (rm.header_h + rm.pad_y * 2.0) * scale + slack + bar_h,
                 step: (rm.row_h * scale).max(1.0),
             },
             1,
@@ -857,7 +860,7 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
             (
                 Some(cols),
                 Cells {
-                    fixed: title_h as f32 + metrics.pad_y * 2.0 * scale + slack,
+                    fixed: title_h as f32 + metrics.pad_y * 2.0 * scale + slack + bar_h,
                     step: (metrics.cell_h * scale).max(1.0),
                 },
                 (cols.fixed + cols.step).round() as i32,

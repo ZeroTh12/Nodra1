@@ -394,6 +394,41 @@ impl FenceViewState {
             .then(|| pecofence_core::i18n::format("{0} 项", &[format!("{}", self.items.len())]));
         let opacity = self.material_opacity();
         let mut theme = self.material_foreground();
+        // `1 - selection_inactive` is this fence's claim on the foreground, which the theme
+        // spends on the active glow. The breathing itself is sampled here, once per draw, so a
+        // theme that asks for it keeps the fence softly lit while it is the one in use; with
+        // animations off (`motion.enabled()` false or reduced motion) the glow rests at its
+        // peak-free midpoint and nothing animates.
+        theme.attention = {
+            let focus = 1.0 - self.selection_inactive_now(now).clamp(0.0, 1.0);
+            if focus <= 0.0 {
+                0.0
+            } else {
+                // The theme's own budget gates this, then the system switch: a theme with
+                // `breath_ms = 0` (or animations off) rests at the midpoint instead of
+                // animating against its author's wish.
+                let period = theme.motion.breath_ms as u32;
+                match self
+                    .ambient
+                    .breath_phase(now, self.motion.enabled() && period > 0, period)
+                {
+                    Some(phase) => focus * (0.55 + 0.45 * phase),
+                    // Animations off: the same curve sampled at its resting point, so a
+                    // static fence still shows the glow rather than dropping it.
+                    None => {
+                        let rest = self.ambient.resting_phase();
+                        focus * (0.55 + 0.45 * rest)
+                    }
+                }
+            }
+        };
+        // The backdrop washes drift on the same clock, at their own much slower period. With
+        // the drift off the phase is a constant, which draws the same still washes.
+        theme.drift_phase = self
+            .ambient
+            .drift_phase(now, self.motion.enabled(), theme.motion.drift_s)
+            .unwrap_or(0.0);
+        theme.drift_running = self.motion.enabled() && theme.motion.drift_s > 0.0;
         let shape = self.shape;
         let scale = self.scale();
         let chrome = self.chrome.clone();
@@ -413,13 +448,13 @@ impl FenceViewState {
         // the pill at the old place.
         if self
             .pill_anim
-            .is_some_and(|(x, w)| x.is_done(now) && w.is_done(now))
+            .is_some_and(|(x, w, h)| x.is_done(now) && w.is_done(now) && h.is_done(now))
         {
             self.pill_anim = None;
         }
         let pill = self
             .pill_anim
-            .map(|(x, w)| (x.value_at(now), w.value_at(now)));
+            .map(|(x, w, h)| (x.value_at(now), w.value_at(now), h.value_at(now)));
         let deco = self.deco;
         let style = FenceStyle {
             title_align: self.behavior.title_align.get(),
@@ -687,7 +722,11 @@ impl FenceViewState {
                     }
                 }
             }
-            if item.label.is_none() {
+            // Shaped on demand, exactly like the icon above: DirectWrite layout was the single
+            // most expensive part of a first draw on a fence holding hundreds of items, and
+            // names outside the viewport (plus a viewport of margin) are not going to be drawn.
+            // Every reader of `label` falls back to the raw name, so a missing one is safe.
+            if item.label.is_none() && near(i) {
                 item.label = Some(match self.layout {
                     ViewLayout::Icons => pecofence_render::text::fit_lines(
                         &item.name,
@@ -703,7 +742,7 @@ impl FenceViewState {
                     ),
                 });
             }
-            if details {
+            if details && near(i) {
                 if item.date_label.is_none() {
                     item.date_label = Some(item.date_text());
                 }
@@ -921,6 +960,8 @@ impl FenceViewState {
         }));
         let group_headers = group_header_draws(&layout, scroll, 0.0);
         let scrollbar = self.scrollbar_draw();
+        let hover_name = self.hover_name_text();
+        let hover_name_bar = self.hover_name_bar_dip();
         let content = ContentDraw {
             items: &cells,
             group_headers: &group_headers,
@@ -938,6 +979,8 @@ impl FenceViewState {
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
             items_bottom: view_h,
+            hover_name: hover_name.as_deref(),
+            hover_name_bar,
         };
         let theme = self
             .material_foreground()
@@ -1101,6 +1144,8 @@ impl FenceViewState {
         let scrollbar = self.scrollbar_draw();
         // `rows` holds the viewport only; the hint is for a fence without items.
         let empty_text = self.items.is_empty().then(|| self.empty_text());
+        let hover_name = self.hover_name_text();
+        let hover_name_bar = self.hover_name_bar_dip();
         let marquee = self.marquee_rect_dip().map(|m| Rect {
             left: m.left,
             top: m.top + metrics.header_h,
@@ -1133,6 +1178,8 @@ impl FenceViewState {
             origin_x: self.content_x as f32 / self.scale(),
             origin_y: self.content_y as f32 / self.scale(),
             rows_bottom: metrics.header_h + view_h,
+            hover_name: hover_name.as_deref(),
+            hover_name_bar,
         };
         let label_color = self.behavior.label_color.get();
         let theme = self.material_foreground().with_label_color(label_color);

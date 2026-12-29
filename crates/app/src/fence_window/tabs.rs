@@ -416,6 +416,40 @@ impl FenceViewState {
         self.tab_rects_with_gap(self.merge_gap)
     }
 
+    /// The underline hue this tab contributes, in turns (0..1).
+    ///
+    /// Mirrors the renderer's rule: a tab with its own colour starts near that colour's hue, a
+    /// plain tab takes its slot's place on the wheel. Duplicated here only because the glide
+    /// tween is computed on this side of the boundary; both read the same tab list.
+    pub(super) fn tab_hue_at(&self, index: usize) -> f32 {
+        let tab = match self.tabs.get(index) {
+            Some(t) => t,
+            None => return 0.08,
+        };
+        if let Some(c) = tab.color {
+            let (r, g, b) = (
+                c[0] as f32 / 255.0,
+                c[1] as f32 / 255.0,
+                c[2] as f32 / 255.0,
+            );
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            let d = max - min;
+            // A near-grey colour has no meaningful hue: fall back to the slot's place.
+            if d > 0.02 {
+                let h = if max == r {
+                    ((g - b) / d).rem_euclid(6.0)
+                } else if max == g {
+                    ((b - r) / d + 2.0).rem_euclid(6.0)
+                } else {
+                    ((r - g) / d + 4.0).rem_euclid(6.0)
+                };
+                return (h / 6.0).rem_euclid(1.0);
+            }
+        }
+        0.08 + index as f32 * 0.19
+    }
+
     /// `tab_rects` with an explicit insertion gap (`tab_strip_rects`): pure arithmetic over the
     /// cached natural widths, so it is cheap enough for every pointer move of a merge drag.
     pub(super) fn tab_rects_with_gap(&self, gap: Option<usize>) -> Vec<(f32, f32)> {

@@ -121,6 +121,11 @@ pub struct Settings {
     /// A rectangle drawn on the empty desktop that touches no fence offers 「在此新建栅栏」.
     #[serde(default = "default_true")]
     pub offer_new_fence: bool,
+    /// Hovering an item or tab shows its full name as plain text at the bottom of the fence.
+    #[serde(default = "default_true")]
+    /// Hovering an item or tab shows its full name in the bar at the bottom of the fence
+    /// (the category reserved below the items).
+    pub hover_name: bool,
     /// Unused (see [`UNUSED_SETTINGS`]).
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -144,6 +149,50 @@ pub struct Settings {
     /// have its item records re-pointed instead of orphaned.
     #[serde(default)]
     pub desktop_path: Option<String>,
+    /// Settings-page appearance only: the seasonal skin and the effects tier. Defaults keep
+    /// older configurations loading unchanged.
+    #[serde(default)]
+    pub ui: UiSettings,
+}
+
+/// Seasonal skin of the settings window. `Auto` follows the real-world season of the local date
+/// (Mar–May spring, Jun–Aug summer, Sep–Nov autumn, Dec–Feb winter), polled while the window is
+/// open; a manual value pins that season until the user picks Auto again; `Off` keeps the
+/// neutral base look. The light/dark mode stays the separate `theme` setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum SeasonalTheme {
+    #[default]
+    Auto,
+    Off,
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
+}
+
+/// How much visual motion/blur the settings window uses. `Auto` follows Windows' reduced-motion
+/// setting; `Reduced` turns off glass blur, ambient motion and large transitions for old machines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum EffectsTier {
+    #[default]
+    Auto,
+    Full,
+    Reduced,
+}
+
+/// Settings-window-only appearance preferences (`settings.ui` in config.json).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct UiSettings {
+    #[serde(default)]
+    pub seasonal_theme: SeasonalTheme,
+    #[serde(default)]
+    pub effects: EffectsTier,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -235,6 +284,7 @@ impl Default for Settings {
             hide_real_icons: true,
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
+            hover_name: true,
             show_real_icons_when_fences_hidden: false,
             snapping: SnappingSettings::default(),
             zorder: ZOrderSetting::InsertAboveHost,
@@ -244,6 +294,7 @@ impl Default for Settings {
             icons: IconSettings::default(),
             selection: SelectionSettings::default(),
             desktop_path: None,
+            ui: UiSettings::default(),
         }
     }
 }
@@ -461,7 +512,7 @@ impl Default for SnappingSettings {
 }
 
 /// How icon selections behave (`selection`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionSettings {
@@ -469,14 +520,6 @@ pub struct SelectionSettings {
     /// leaves no lasting highlight (Explorer keeps the selection instead).
     #[serde(default)]
     pub clear_on_leave: bool,
-}
-
-impl Default for SelectionSettings {
-    fn default() -> Self {
-        Self {
-            clear_on_leave: false,
-        }
-    }
 }
 
 /// Identifies a monitor across sessions.
@@ -1698,6 +1741,24 @@ mod tests {
     }
 
     #[test]
+    fn hover_name_defaults_on_and_roundtrips() {
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json.as_object_mut().unwrap().remove("hoverName");
+        let legacy: Settings = serde_json::from_value(json).unwrap();
+        assert!(legacy.hover_name);
+        assert_eq!(serde_json::to_value(&legacy).unwrap()["hoverName"], true);
+
+        let mut off = serde_json::to_value(Settings::default()).unwrap();
+        off["hoverName"] = serde_json::Value::Bool(false);
+        let parsed: Settings = serde_json::from_value(off).unwrap();
+        assert!(!parsed.hover_name);
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["hoverName"],
+            serde_json::Value::Bool(false)
+        );
+    }
+
+    #[test]
     fn theme_style_loads_legacy_settings_and_roundtrips_independently_of_mode() {
         let mut json = serde_json::to_value(Settings::default()).unwrap();
         json.as_object_mut().unwrap().remove("themeStyle");
@@ -2324,5 +2385,47 @@ mod namespace_key_tests {
         );
         assert!(!ItemKey::from_path(r"C:\Users\me\Desktop\a.txt").is_namespace());
         assert!(!ItemKey::Pidl("AAAA".into()).is_namespace());
+    }
+}
+
+#[cfg(test)]
+mod ui_settings_tests {
+    use super::*;
+
+    #[test]
+    fn older_configs_without_ui_load_defaults() {
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json.as_object_mut().unwrap().remove("ui");
+        let loaded: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded, Settings::default());
+        assert_eq!(loaded.ui.seasonal_theme, SeasonalTheme::Auto);
+        assert_eq!(loaded.ui.effects, EffectsTier::Auto);
+    }
+
+    #[test]
+    fn ui_settings_roundtrip_with_camel_case_keys() {
+        let settings = Settings {
+            ui: UiSettings {
+                seasonal_theme: SeasonalTheme::Autumn,
+                effects: EffectsTier::Reduced,
+            },
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["ui"]["seasonalTheme"], "autumn");
+        assert_eq!(json["ui"]["effects"], "reduced");
+        let loaded: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded, settings);
+        for (text, expected) in [
+            ("auto", SeasonalTheme::Auto),
+            ("off", SeasonalTheme::Off),
+            ("spring", SeasonalTheme::Spring),
+            ("summer", SeasonalTheme::Summer),
+            ("autumn", SeasonalTheme::Autumn),
+            ("winter", SeasonalTheme::Winter),
+        ] {
+            let value: SeasonalTheme = serde_json::from_value(serde_json::json!(text)).unwrap();
+            assert_eq!(value, expected);
+        }
     }
 }

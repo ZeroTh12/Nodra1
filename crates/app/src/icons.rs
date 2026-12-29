@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const WM_APP_ICON_READY: u32 = pecofence_platform::msg::WM_APP + 4;
-const WORKERS: usize = 2;
 
 /// Global icon post-processing (Fences Icon Tint / Chameleon, Windows' shortcut arrows); part
 /// of the cache key.
@@ -172,14 +171,16 @@ pub struct IconCache {
 }
 
 impl IconCache {
-    /// Spawns the worker threads; results wake `notify` with `WM_APP_ICON_READY`.
-    pub fn new(notify: HWND) -> Self {
+    /// Spawns the worker threads; results wake `notify` with `WM_APP_ICON_READY`. The count is
+    /// the machine's tier (`pecofence_core::tier::Tier::icon_workers`): one on a low-end
+    /// machine so two threads never contend for the same spinning disk or core.
+    pub fn with_workers(notify: HWND, workers: usize) -> Self {
         let (tx, work_rx) = channel::<Request>();
         let (done_tx, rx) = channel::<Ready>();
         let work_rx = Arc::new(Mutex::new(work_rx));
         let live: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
         let notify_raw = notify.0 as isize;
-        for i in 0..WORKERS {
+        for i in 0..workers.max(1) {
             let work_rx = work_rx.clone();
             let done_tx = done_tx.clone();
             let live = live.clone();
@@ -693,7 +694,7 @@ mod tests {
     /// nobody waits for go; backdrop crops in the bitmap cache are not icons.
     #[test]
     fn retain_needed_keeps_only_the_needed_sizes_and_items() {
-        let mut cache = IconCache::new(HWND::default());
+        let mut cache = IconCache::with_workers(HWND::default(), 2);
         cache.set_variant(IconVariant {
             chameleon: true,
             ..IconVariant::default()
@@ -754,7 +755,7 @@ mod tests {
 
     #[test]
     fn results_of_dropped_requests_are_not_cached() {
-        let mut cache = IconCache::new(HWND::default());
+        let mut cache = IconCache::with_workers(HWND::default(), 2);
         let (done, rx) = channel();
         cache.rx = rx;
         let key = IconKey::ByExt(".pf-test".into());
@@ -807,7 +808,7 @@ mod tests {
     /// them (see the `live` set), so a new icon size does not queue behind the old one.
     #[test]
     fn dropped_requests_leave_the_live_set() {
-        let mut cache = IconCache::new(HWND::default());
+        let mut cache = IconCache::with_workers(HWND::default(), 2);
         let path = Path::new("C:\\pf-test.pf-test");
         let a = IconKey::ByExt(".pf-live-a".into());
         let b = IconKey::ByExt(".pf-live-b".into());
@@ -862,7 +863,7 @@ mod tests {
     /// shell) is retried instead of leaving the failure glyph for the rest of the session.
     #[test]
     fn failed_namespace_icons_are_retried() {
-        let mut cache = IconCache::new(HWND::default());
+        let mut cache = IconCache::with_workers(HWND::default(), 2);
         let (done, rx) = channel();
         cache.rx = rx;
         let this_pc = Path::new("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
@@ -890,7 +891,7 @@ mod tests {
 
     #[test]
     fn rechecks_after_start_replace_changed_pictures_only() {
-        let mut cache = IconCache::new(HWND::default());
+        let mut cache = IconCache::with_workers(HWND::default(), 2);
         let (done, rx) = channel();
         cache.rx = rx;
         cache.recheck_after_start();
@@ -982,7 +983,7 @@ mod tests {
     /// and a symbolic link among them must not put its arrow on the others.
     #[test]
     fn shortcut_arrows_only_on_per_file_keys() {
-        let mut cache = IconCache::new(HWND::default());
+        let mut cache = IconCache::with_workers(HWND::default(), 2);
         cache.set_variant(IconVariant {
             shortcut_arrows: true,
             ..IconVariant::default()

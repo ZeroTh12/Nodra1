@@ -237,6 +237,24 @@ mod ipc {
     }
 
     #[test]
+    fn settings_patch_sets_ui_seasonal_theme_and_effects() {
+        let current = Settings::default();
+        let patched = patch_settings_path(&current, "ui.seasonalTheme", json!("autumn")).unwrap();
+        assert_eq!(
+            patched.ui.seasonal_theme,
+            pecofence_core::SeasonalTheme::Autumn
+        );
+        assert_eq!(patched.ui.effects, pecofence_core::EffectsTier::Auto);
+        let reduced = patch_settings_path(&patched, "ui.effects", json!("reduced")).unwrap();
+        assert_eq!(reduced.ui.effects, pecofence_core::EffectsTier::Reduced);
+        let manual = patch_settings_path(&current, "ui.seasonalTheme", json!("winter")).unwrap();
+        assert_eq!(
+            manual.ui.seasonal_theme,
+            pecofence_core::SeasonalTheme::Winter
+        );
+    }
+
+    #[test]
     fn settings_patch_rejects_unknown_keys_with_the_valid_ones() {
         let err = patch_settings_path(&Settings::default(), "peek.nope", json!(1)).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidPath);

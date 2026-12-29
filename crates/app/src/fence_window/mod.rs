@@ -5,8 +5,8 @@
 
 use crate::anchor::{self, AnchorCell};
 use crate::commands::{
-    Command, CommandQueue, TransferMode, WM_APP_FADE_DONE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL,
-    WM_APP_TAB_SWAP_DONE,
+    Command, CommandQueue, TransferMode, WM_APP_FADE_DONE, WM_APP_REGISTER_DROP,
+    WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE,
 };
 use crate::icons::{IconCache, Lookup};
 use crate::layout::{
@@ -24,7 +24,6 @@ use pecofence_platform::dragdrop::{
 };
 use pecofence_platform::fileinfo;
 use pecofence_platform::frameclock::FrameClock;
-use pecofence_platform::tooltip::Tooltip;
 use pecofence_platform::tray::PopupMenu;
 use pecofence_platform::window::{
     self, MessageHandler, StandardCursor, Window, WindowBuilder, WindowClass, style,
@@ -34,7 +33,7 @@ use pecofence_render::fence_chrome::{
     Backdrop, BackdropCrop, ContentDraw, FenceChrome, FenceStyle, GroupHeaderDraw, HeaderColumn,
     ItemCell, RAIL_BOTTOM, RAIL_COLLAPSED_BOTTOM, RAIL_ROW_H, RAIL_ROW_INSET, RAIL_ROW_RIGHT,
     RAIL_TOP, RowCell, RowColumns, RowsDraw, ScrollbarDraw, StripClip, TabDraw, TitleDeco,
-    TitleState,
+    TitleState, hover_name_bar_h,
 };
 use pecofence_render::motion::{self, Curve, Fades, Motion, Prop, Tween};
 use pecofence_render::{
@@ -48,6 +47,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows_core::Result;
 
+mod ambient;
 mod api;
 mod consts;
 mod dnd;
@@ -74,7 +74,7 @@ pub use dnd::filter_folder_paths;
 
 use self::consts::*;
 use self::dnd::*;
-use self::edge_hide::{EdgeHide, EdgeHideState, EdgeSide};
+use self::edge_hide::{EdgeHide, EdgeHideState};
 use self::group::*;
 use self::hit::*;
 use self::items::*;
@@ -99,6 +99,8 @@ pub struct FenceContext {
     pub taskbar_created: u32,
     pub icons: Rc<RefCell<IconCache>>,
     pub bitmaps: Rc<RefCell<BitmapCache>>,
+    /// This machine's resource policy (`pecofence_core::tier::Tier`), chosen once at startup.
+    pub tier: pecofence_core::tier::Tier,
     pub queue: CommandQueue,
     pub shadow_class: WindowClass,
     pub shadow_style: std::cell::Cell<ShadowStyle>,
@@ -133,6 +135,8 @@ pub struct Behavior {
     pub tab_bar: std::cell::Cell<pecofence_core::TabBar>,
     /// Item names in the backdrop's ink or always white / black (`labelColor`).
     pub label_color: std::cell::Cell<pecofence_core::LabelColor>,
+    /// Hovering an item or tab shows its full name at the bottom of the fence (`hoverName`).
+    pub hover_name: std::cell::Cell<bool>,
     /// Scrollbar drawn only while hovered / shortly after scrolling.
     pub hide_inactive_scrollbar: std::cell::Cell<bool>,
     /// Resting the pointer on another tab switches to it (`rollUp.switchTabOnHover`).

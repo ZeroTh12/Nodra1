@@ -19,6 +19,7 @@ const fixture = {
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false },
     snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace' },
+    ui: { seasonalTheme: 'auto', effects: 'auto' },
   },
   rules: {
     keepUpdated: true, defaultTarget: 'inbox', unmatched: 'defaultTarget',
@@ -1049,6 +1050,74 @@ async function runTests() {
     }
   });
 
+  await test('Seasonal theme follows the real season by default and pins a manual choice', async () => {
+    doc = await reset();
+    const root = doc.documentElement;
+    const expected = m => (m >= 3 && m <= 5 ? 'spring' : m >= 6 && m <= 8 ? 'summer' : m >= 9 && m <= 11 ? 'autumn' : 'winter');
+    const seasonNow = expected(new Date().getMonth() + 1);
+    assert(root.dataset.season === seasonNow && root.dataset.seasonSource === 'auto', 'Auto season not applied: ' + root.dataset.season);
+    assert(doc.getElementById('seasonTheme').value === 'auto', 'Season select not auto');
+    change(doc, 'seasonTheme', 'spring'); await settle();
+    assert(root.dataset.season === 'spring' && root.dataset.seasonSource === 'manual', 'Manual season not pinned: ' + root.dataset.season);
+    assert(current().settings.ui.seasonalTheme === 'spring', 'Manual season not persisted: ' + JSON.stringify(current().settings.ui));
+    change(doc, 'seasonTheme', 'off'); await settle();
+    assert(root.dataset.season === 'off' && root.dataset.seasonSource === 'off', 'Season off not applied');
+    assert(current().settings.ui.seasonalTheme === 'off', 'Season off not persisted');
+  });
+  await test('Auto seasonal mode re-checks the calendar and crosses into the new season', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, root = doc.documentElement;
+    const RealDate = win.Date;
+    const months = { spring: '2026-04-15T12:00:00', summer: '2026-07-15T12:00:00', autumn: '2026-10-15T12:00:00', winter: '2027-01-15T12:00:00' };
+    try {
+      for (const [season, iso] of Object.entries(months)) {
+        class FakeDate extends RealDate {
+          constructor(...args) { if (args.length) super(...args); else super(iso); }
+          static now() { return new RealDate(iso).getTime(); }
+        }
+        win.Date = FakeDate;
+        win.dispatchEvent(new win.Event('focus'));
+        await settle();
+        assert(root.dataset.season === season, 'Expected ' + season + ', got ' + root.dataset.season);
+        assert(root.dataset.seasonSource === 'auto', 'Season source lost');
+      }
+    } finally {
+      win.Date = RealDate;
+      win.dispatchEvent(new win.Event('focus'));
+      await settle();
+    }
+  });
+  await test('Effects level is persisted and applies the reduced tier', async () => {
+    doc = await reset();
+    const root = doc.documentElement, select = doc.getElementById('effects');
+    assert(select.value === 'auto' && root.dataset.effectsChoice === 'auto' && ['full', 'reduced'].includes(root.dataset.effects), 'Effects default wrong: ' + root.dataset.effects);
+    change(doc, 'effects', 'reduced'); await settle();
+    assert(root.dataset.effects === 'reduced' && root.dataset.effectsChoice === 'reduced', 'Reduced tier not applied: ' + root.dataset.effects);
+    assert(current().settings.ui.effects === 'reduced', 'Reduced not persisted');
+    change(doc, 'effects', 'full'); await settle();
+    assert(root.dataset.effects === 'full' && root.dataset.effectsChoice === 'full', 'Full tier not applied');
+    assert(current().settings.ui.effects === 'full', 'Full not persisted');
+    change(doc, 'effects', 'auto'); await settle();
+    assert(root.dataset.effectsChoice === 'auto' && ['full', 'reduced'].includes(root.dataset.effects), 'Auto tier unresolved');
+  });
+  await test('Seasonal skin composes with light and dark mode and exposes seasonal tokens', async () => {
+    doc = await reset();
+    const root = doc.documentElement;
+    const theme = doc.querySelector('[data-bind=theme]');
+    const setTheme = async value => {
+      theme.value = value;
+      theme.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true }));
+      await settle();
+    };
+    change(doc, 'seasonTheme', 'autumn'); await settle();
+    await setTheme('light');
+    assert(root.classList.contains('light') && root.dataset.season === 'autumn', 'Light + autumn not composed');
+    const accent = frame.contentWindow.getComputedStyle(root).getPropertyValue('--accent').trim();
+    assert(accent.toLowerCase() === '#a94e12', 'Season accent not applied: ' + accent);
+    await setTheme('dark');
+    const accentDark = frame.contentWindow.getComputedStyle(root).getPropertyValue('--accent').trim();
+    assert(!root.classList.contains('light') && accentDark.toLowerCase() === '#f2b25c', 'Dark season accent wrong: ' + accentDark);
+  });
   document.getElementById('summary').textContent = `${passed} passed; ${failed} failed`;
   document.title = failed ? 'FAIL — settings UI regressions' : 'PASS — settings UI regressions';
   window.testResults = { passed, failed };
@@ -1071,13 +1140,17 @@ const server = http.createServer(async (request, response) => {
       initial.locale = language;
       initial.translations = catalogs[language] || {};
       if (url.pathname === '/preview') {
-        html = html.replace('<title>PecoFence 设置</title>', '<title>PecoFence · 设计预览</title>');
+        html = html.replace('<title>Nodra 设置</title>', '<title>Nodra · 设计预览</title>');
         if (url.searchParams.get('style') === 'liquidGlass') initial.settings.themeStyle = 'liquidGlass';
         if (url.searchParams.get('mode') === 'light') {
           initial.settings.theme = 'light';
           initial.themeMode = 'light';
           initial.accent = '#005FB8';
         }
+        initial.settings.ui = {
+          seasonalTheme: url.searchParams.get('season') || 'auto',
+          effects: url.searchParams.get('effects') || 'auto',
+        };
       }
       const safeJson = value => JSON.stringify(value).replace(/</g, '\\u003c');
       html = html.replace('<!-- PECOFENCE_LOCALE -->', `<script>window.PECOFENCE_LOCALE=${safeJson({locale: language, translations: initial.translations})};</script>`);

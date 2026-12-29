@@ -85,7 +85,7 @@ use peek::peek_hotkey_label;
 use visuals::{
     StartupBackdrops, backdrop_mode_for, custom_theme_names, fence_style_for, icon_variant_for,
     load_custom_theme, pick_theme_mode, shadow_style_for, theme_for, tray_icon_image,
-    verify_wallpaper_later, write_example_themes,
+    verify_wallpaper_later,
 };
 use wallpaper_refresh::{BackdropCache, FIRST_CHECK_MS, RefreshSchedule, supersedes};
 
@@ -158,6 +158,14 @@ const IDLE_TRIM_MS: u32 = 30_000;
 /// The live wallpaper capture worker finished (`WM_APP_LIVE_WALLPAPER`); retried while the App
 /// is borrowed.
 const TIMER_LIVE_CAPTURED: usize = 61;
+/// Drops the process back to `Scheduling::Idle` a moment after the fences first appear: the
+/// startup burst must not last for the rest of the session (see `settle_scheduling_after_first_draw`).
+/// Its own id: it used to share 62 with `TIMER_SHELL_WATCH_RETRY`, so the shell-watch retry
+/// fired the settle arm instead (ending the startup burst early and never renewing the watch).
+const TIMER_SETTLE_SCHEDULING: usize = 68;
+/// Long enough for the icons, labels and tabs of a start to finish drawing, short enough that a
+/// busy machine never feels the app holding CPU beyond the first frame.
+const SETTLE_SCHEDULING_MS: u32 = 1_500;
 /// `TaskbarCreated` arrived while the App was borrowed: renew the shell change registration
 /// shortly.
 const TIMER_SHELL_WATCH_RETRY: usize = 62;
@@ -339,6 +347,10 @@ pub struct App {
     peek_tabs: HashMap<FenceId, FenceId>,
     /// The desktop folder could not be read at the last sync (removable / network drive).
     desktop_unavailable: bool,
+    /// Last view-only repaint for a desktop refresh notice. Explorer emits these in bursts;
+    /// coalescing them keeps a refresh storm from redrawing every fence on each notice. Real
+    /// content changes go through the other branch and are never held back by this.
+    last_refresh_repaint: Option<Instant>,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
     /// Last run of the rules that depend on the clock ("闲置天数"); see `housekeeping`.
@@ -348,6 +360,8 @@ pub struct App {
     /// Fingerprint of the snapshot the current backdrops were built from.
     wallpaper_sig: Option<String>,
     wallpaper_cache: BackdropCache,
+    /// A `TIMER_WALLPAPER_POLL` read is in flight on its worker (see `poll_wallpaper`).
+    wallpaper_polling: Arc<std::sync::atomic::AtomicBool>,
     /// Another virtual desktop's wallpaper being decoded ahead of a switch there.
     prewarm: Option<visuals::PrewarmJob>,
     /// The startup wallpaper worker, while Explorer has not answered it (see `StartupBackdrops`).
@@ -357,6 +371,14 @@ pub struct App {
     live_capture: Option<live_wallpaper::LiveCapture>,
     /// The worker of a given-up capture that has not returned yet (one at most).
     live_abandoned: Option<std::thread::JoinHandle<()>>,
+    /// Monitors whose reported wallpaper is demonstrably not what they display, with the sample
+    /// that replaces it (see `live_wallpaper::probe`).
+    shown: Vec<visuals::ScreenSample>,
+    /// When the monitors' reported wallpapers were last checked against the screen.
+    shown_at: Option<Instant>,
+    /// The wallpaper snapshot `shown` was taken under: a different picture invalidates every
+    /// sample at once, or a switch would keep showing the previous wallpaper.
+    shown_snapshot: Option<String>,
     /// The hotkey currently registered (None = registration failed or Peek disabled).
     peek_hotkey: Option<Hotkey>,
     /// The combination the last `sync_peek_hotkey` tried to register (the user's choice), so a
@@ -407,6 +429,16 @@ fn command_name(cmd: &Command) -> String {
 }
 
 impl App {
+    /// Schedules the drop from the startup burst to `Scheduling::Idle` (see
+    /// `TIMER_SETTLE_SCHEDULING`). Called once, right after the fences' first draw.
+    fn settle_scheduling_after_first_draw(&self) {
+        window::set_timer(
+            self.control.hwnd(),
+            TIMER_SETTLE_SCHEDULING,
+            SETTLE_SCHEDULING_MS,
+        );
+    }
+
     /// Creates everything and returns the shared cell the control window drives.
     pub fn create(args: Args) -> Result<AppCell> {
         let cell: AppCell = Rc::new(RefCell::new(None));
@@ -420,13 +452,9 @@ impl App {
             after_explorer_s = ?after_explorer_s,
             "process started"
         );
-        let stack = Rc::new(RenderStack::new()?);
-        tracing::info!(
-            queue = stack.queue_path,
-            warp = stack.is_warp,
-            "composition stack ready"
-        );
-
+        // Config, theme and the wallpaper worker do not need the composition stack, so they
+        // start first: the wallpaper query and decode then overlap the renderer setup instead
+        // of sitting after it on the startup path (`backdrops_finish` wait shrinks to ~0).
         let areas = work_areas();
         fences::log_monitors(&areas);
         let state = AppState::load(areas, args.portable);
@@ -444,12 +472,35 @@ impl App {
             tracing::warn!(to = %p.display(), "config.json unreadable; kept aside");
         }
 
-        let theme_mode = pick_theme_mode(state.config.settings.theme, &args);
-        tray::set_dark_menus(theme_mode == ThemeMode::Dark);
+        // The four shipped themes are embedded in the executable (BUNDLED_THEMES) and always
+        // available to pick. Earlier versions wrote copies into the `themes` folder; unmodified
+        // copies are removed here so the folder holds the user's own themes only. Edited copies
+        // and user files are never touched.
+        let removed_theme_copies = visuals::remove_bundled_theme_copies(&state.themes_dir());
+        if removed_theme_copies > 0 {
+            tracing::info!(
+                count = removed_theme_copies,
+                "stale bundled theme copies removed"
+            );
+        }
+
+        let system_theme_mode = pick_theme_mode(state.config.settings.theme, &args);
         let accent = systheme::accent_palette();
         let loaded = load_custom_theme(&state);
         let custom_theme_error = loaded.as_ref().err().cloned();
         let custom_theme = loaded.ok().flatten();
+        // A custom theme's `scheme` picks the mode (see `refresh_visuals`); forcing
+        // `--light` / `--dark` still wins.
+        let theme_mode = if args.light {
+            ThemeMode::Light
+        } else if args.dark {
+            ThemeMode::Dark
+        } else {
+            custom_theme
+                .as_ref()
+                .map_or(system_theme_mode, |c| c.mode())
+        };
+        tray::set_dark_menus(theme_mode == ThemeMode::Dark);
         let theme = theme_for(
             theme_mode,
             state.config.settings.theme_style,
@@ -459,6 +510,27 @@ impl App {
         // Decoded on a worker while the rest of startup runs; in place before the first fence.
         let mut startup_backdrops =
             StartupBackdrops::start(&theme, args.wallpaper_override.as_deref());
+
+        let stack = Rc::new(RenderStack::new()?);
+        // The whole session's resource policy follows from this machine's cores, memory and
+        // whether the GPU fell back to WARP: an old machine gets a smaller texture budget, a
+        // slower ambient animation, one icon worker and no extra glass passes
+        // (`pecofence_core::tier::Tier`).
+        let tier = pecofence_platform::hardware::tier(stack.is_warp);
+        tracing::info!(
+            queue = stack.queue_path,
+            warp = stack.is_warp,
+            cores = pecofence_platform::hardware::logical_processors(),
+            memory_mb = pecofence_platform::hardware::installed_memory_mb(),
+            bitmap_budget_mb = tier.bitmap_budget_mb,
+            ambient_hz = tier.ambient_hz,
+            glass_detail = tier.glass_detail,
+            icon_workers = tier.icon_workers,
+            folder_check_ms = tier.folder_check_ms,
+            wallpaper_check_ms = tier.wallpaper_check_ms,
+            verify_refresh_s = tier.verify_refresh_s,
+            "composition stack ready"
+        );
 
         let queue = CommandQueue::new();
         // Whether a virtual-desktop switch can change the picture (see `sync_desktops_differ`).
@@ -591,7 +663,7 @@ impl App {
                             } else if let Ok(mut guard) = cell.try_borrow_mut()
                                 && let Some(app) = guard.as_mut()
                             {
-                                app.capture_live_wallpapers(live_wallpaper::LIVE_FRONT_REFRESH);
+                                app.probe_backdrops(live_wallpaper::LIVE_FRONT_REFRESH);
                             }
                             Some(0)
                         }
@@ -693,6 +765,21 @@ impl App {
                                         app.trim_if_idle();
                                     }
                                 }
+                                TIMER_SETTLE_SCHEDULING => {
+                                    window::kill_timer(hwnd, TIMER_SETTLE_SCHEDULING);
+                                    // No App needed: this only changes how the process is
+                                    // scheduled, never any UI state.
+                                    pecofence_platform::process::end_startup_burst();
+                                    // A number, not text: the shareable log keeps it as is.
+                                    // A number, not text: `priority_class` is deliberately not
+                                    // named `class`, which the shareable log reserves for window
+                                    // classes (that path is reviewed).
+                                    tracing::info!(
+                                        priority_class =
+                                            pecofence_platform::process::scheduling_class(),
+                                        "startup burst over; idle scheduling applied"
+                                    );
+                                }
                                 TIMER_WALLPAPER_PREWARM
                                 | TIMER_PREWARM_FINISH
                                 | TIMER_LIVE_CAPTURED
@@ -779,7 +866,7 @@ impl App {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
                                     {
-                                        app.check_wallpaper("poll");
+                                        app.poll_wallpaper();
                                     }
                                 }
                                 TIMER_DESKTOP_ID => {
@@ -1132,6 +1219,7 @@ impl App {
             behavior,
             state.config.settings.quick_hide.enabled,
             &sentinel_class,
+            tier.folder_check_ms,
         )?;
         std::mem::forget(sentinel_class);
         let _ = session_anchor.set(anchor_cell.clone());
@@ -1173,7 +1261,7 @@ impl App {
             anchor: anchor_cell.clone(),
             taskbar_created: desktop::taskbar_created_message(),
             icons: Rc::new(RefCell::new({
-                let mut c = IconCache::new(control.hwnd());
+                let mut c = IconCache::with_workers(control.hwnd(), tier.icon_workers);
                 c.set_variant(icon_variant_for(&state.config.settings.icons));
                 // Started at sign-in (or before Explorer): the shell's first answers may be
                 // placeholders.
@@ -1182,7 +1270,10 @@ impl App {
                 }
                 c
             })),
-            bitmaps: Rc::new(RefCell::new(BitmapCache::new())),
+            bitmaps: Rc::new(RefCell::new(BitmapCache::with_budget(
+                tier.bitmap_budget_mb,
+            ))),
+            tier,
             queue: queue.clone(),
             shadow_class: ShadowWindow::register_class()?,
             shadow_style: std::cell::Cell::new(shadow_style_for(&theme)),
@@ -1203,6 +1294,7 @@ impl App {
                 title_align: std::cell::Cell::new(state.config.settings.title_align),
                 tab_bar: std::cell::Cell::new(state.config.settings.tab_bar),
                 label_color: std::cell::Cell::new(state.config.settings.label_color),
+                hover_name: std::cell::Cell::new(state.config.settings.hover_name),
                 hide_inactive_scrollbar: std::cell::Cell::new(
                     state.config.settings.roll_up.hide_inactive_scrollbar,
                 ),
@@ -1348,6 +1440,7 @@ impl App {
             peek_hotkey_wanted: None,
             peek_hotkey_paused: false,
             desktop_unavailable: false,
+            last_refresh_repaint: None,
             save_failure_shown: false,
             idle_rules_checked: None,
             memory_logged: None,
@@ -1356,11 +1449,15 @@ impl App {
             cut_paste: None,
             wallpaper_sig: None,
             wallpaper_cache: BackdropCache::default(),
+            wallpaper_polling: Arc::default(),
             prewarm: None,
             startup_backdrops: None,
             live: Vec::new(),
             live_capture: None,
             live_abandoned: None,
+            shown: Vec::new(),
+            shown_at: None,
+            shown_snapshot: None,
         };
         // Watch both wallpaper settings and virtual-desktop state; either signal starts a
         // bounded burst of fast reads, because the image may arrive after the notification.
@@ -1377,10 +1474,22 @@ impl App {
                 tracing::warn!(error = %e, "wallpaper registry watcher failed; polling only");
             }
         }
+        // Startup stage timings: one line at the end of `create` when `PECOFENCE_PERF` is set.
+        let perf_start = Instant::now();
+        let mut perf_lap = Instant::now();
+        let mut perf: Vec<(&'static str, u128)> = Vec::new();
+        macro_rules! perf_mark {
+            ($name:literal) => {{
+                perf.push(($name, perf_lap.elapsed().as_micros()));
+                perf_lap = Instant::now();
+            }};
+        }
+
         app.sync_peek_hotkey();
         app.sync_theme_watcher();
         // Before the first fence: a custom theme's fonts.
         app.apply_fonts();
+        perf_mark!("fonts+hotkey+theme_watcher");
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
             let q = app.queue.clone();
             a.on_peek_interrupted = Some(Box::new(move || {
@@ -1441,6 +1550,7 @@ impl App {
         }
         // Installed before the first fence draws, and armed once: an idle startup with no
         // later draw must still release its scratch memory and hand its pages back.
+        perf_mark!("migrate+hooks");
         let control = app.control.hwnd();
         pecofence_render::stack::set_draw_hook(move || {
             window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
@@ -1453,7 +1563,9 @@ impl App {
         window::set_timer(control, TIMER_MONITORS, MONITOR_POLL_MS);
         // Initial desktop sync + windows.
         app.sync_desktop_if_available("startup");
+        perf_mark!("desktop_sync");
         app.state.refresh_all_portals();
+        perf_mark!("portals");
         let mut startup_snapshot = None;
         match startup_backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd()) {
             Some(Ok((backdrops, snapshot, signature))) => {
@@ -1471,7 +1583,27 @@ impl App {
                 app.startup_backdrops = Some(startup_backdrops);
             }
         }
+        perf_mark!("backdrops_finish");
         app.sync_fence_windows();
+        perf_mark!("windows_first_draw");
+        let _ = perf_lap;
+        // The burst that won the first frame has done its job: hand the CPU back below Normal
+        // (see `Scheduling::Idle`). Delayed by one interval rather than done here, because a
+        // start also draws the icons, the labels and the tabs right after this, and those still
+        // belong to "the fences are appearing".
+        app.settle_scheduling_after_first_draw();
+        if pecofence_core::brand::var_os("PECOFENCE_PERF").is_some() {
+            let total = perf_start.elapsed().as_micros();
+            let stages: Vec<String> = perf
+                .iter()
+                .map(|(name, us)| format!("{name}={}ms", *us as f64 / 1000.0))
+                .collect();
+            tracing::info!(
+                total_ms = total as f64 / 1000.0,
+                stages = %stages.join(" "),
+                "startup stages"
+            );
+        }
         if app.state.first_run {
             app.fit_first_run_column();
         }
@@ -1560,7 +1692,14 @@ impl App {
             app.schedule_save();
         }
         window::set_coalescable_timer(app.control.hwnd(), TIMER_HOUSEKEEPING, 60_000, 5_000);
-        window::set_coalescable_timer(app.control.hwnd(), TIMER_WALLPAPER_POLL, 5_000, 500);
+        // The wallpaper safety-net cadence comes from this machine's tier (5 s roomy, 15 s low):
+        // it used to be a fixed 5 s, so a low-end machine kept paying the roomy rate.
+        window::set_coalescable_timer(
+            app.control.hwnd(),
+            TIMER_WALLPAPER_POLL,
+            app.ctx.tier.wallpaper_check_ms.max(1_000),
+            500,
+        );
         sync_desktops_differ(app.control.hwnd(), &desktops_differ);
         // Close the gap between the startup snapshot and installing the registry watchers.
         if let Some(signature) = app.wallpaper_sig.clone() {

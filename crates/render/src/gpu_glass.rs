@@ -421,9 +421,12 @@ impl Effects {
         )?;
         self.field = (field.width, field.height);
         unsafe {
-            self.map_border.SetInput(0, &map.cast::<b::ID2D1Image>()?, true);
-            self.map_scale.SetInput(0, &self.map_border.GetOutput()?, true);
-            self.displace.SetInput(1, &self.map_scale.GetOutput()?, true);
+            self.map_border
+                .SetInput(0, &map.cast::<b::ID2D1Image>()?, true);
+            self.map_scale
+                .SetInput(0, &self.map_border.GetOutput()?, true);
+            self.displace
+                .SetInput(1, &self.map_scale.GetOutput()?, true);
             self.ring_scale.SetInput(0, &ring, true);
             self.rim.SetInput(1, &self.ring_scale.GetOutput()?, true);
             self.light.SetInput(0, &self.ring_scale.GetOutput()?, true);

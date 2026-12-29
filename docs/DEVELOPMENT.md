@@ -6,7 +6,7 @@
 - Rust stable (MSVC toolchain); the workspace's minimum Rust version is in `Cargo.toml`.
 - Visual Studio Build Tools with the Desktop development with C++ workload and Windows SDK.
 - Microsoft Edge WebView2 Runtime to use Settings.
-- Python 3 for catalog checks/source packaging; Node.js for the settings browser tests.
+- Python 3 for catalog checks/source packaging; Node.js + npm for building the TypeScript settings page and running its browser tests.
 - Inno Setup 7 for the setup EXE; packaging tests use Python 3.11+ (CI uses 3.12).
 
 ## Build and run
@@ -17,13 +17,33 @@ Copy-Item third_party/webview2/WebView2Loader.x64.dll target/debug/WebView2Loade
 ./target/debug/pecofence.exe
 ```
 
-The WebView2 loader is imported at process startup and must be next to the executable,
-even if Settings is not opened. The watchdog should also be packaged beside the app.
+The WebView2 loader is loaded on demand the first time Settings opens (the vendored
+`windows-webview` resolves `WebView2Loader.dll` at runtime instead of importing it), so it does
+not cost anything at launch — but it must still be next to the executable when Settings is used. The watchdog should also be packaged beside the app.
 
 For an isolated test instance, use a separate directory, `--portable`,
 `--no-hide-icons` and a unique `PECOFENCE_INSTANCE`. Keep autostart disabled in its
 configuration. Portable startup leaves the Windows autostart entry alone.
 `--exit-after <milliseconds>` closes a smoke-test instance automatically.
+
+## Settings page (TypeScript)
+
+The on-demand Settings window is authored in TypeScript under `ui/src/` with its template in
+`ui/index.html` and styles in `ui/src/styles/`. The committed `ui/settings.html` is generated
+(the Rust build embeds it with `include_str!`, so Cargo does not need Node):
+
+```powershell
+npm install                 # devDependencies only (typescript, esbuild); no runtime packages
+npm run typecheck:ui        # tsc --noEmit
+npm run build:ui            # scripts/build-settings-ui.mjs -> ui/settings.html
+npm run test:ui:headless    # scripts/run-settings-ui-tests.mjs (headless Chrome/Edge)
+```
+
+Edit sources under `ui/`, never `ui/settings.html` directly. Keep the host markers
+`<!-- PECOFENCE_LOCALE -->`, `<script src="i18n.js"></script>` and `<html lang="zh-CN">` in
+`ui/index.html`. The page's own preferences live in `settings.ui` (`seasonalTheme`:
+auto/off/spring/summer/autumn/winter, `effects`: auto/full/reduced); the seasonal skin stays
+light/dark-neutral — light/dark still follows the existing `theme` setting.
 
 ## Verification
 
@@ -33,12 +53,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 python scripts/check-locales.py
 python scripts/check-readme-translations.py
-node scripts/test-settings-ui.mjs
+python scripts/check-settings-ui-contrast.py
+npm run typecheck:ui
+npm run build:ui
+npm run test:ui:headless
 ```
 
-Open the address printed by the last command. The browser suite uses a mock host
-bridge and does not change the running desktop application's settings. It covers
-language switching, draft/user data preservation and narrow-window layout.
+`node scripts/test-settings-ui.mjs` still serves the interactive browser suite (open the printed
+address); `scripts/run-settings-ui-tests.mjs` runs the same suite unattended in headless
+Chrome/Edge. The suite uses a mock host bridge and does not change the running desktop
+application's settings. It covers language switching, draft/user data preservation,
+narrow-window layout, seasonal switching and effects tiers.
 
 Some platform tests use real Windows APIs and a desktop session. They are not a
 substitute for testing native menus, multiple monitors and supported Windows builds.

@@ -9,6 +9,38 @@ mod mouse_move;
 mod nc;
 mod timers;
 
+/// Builds and registers the fence's OLE drop target. Called from `WM_APP_REGISTER_DROP` after
+/// the first frame (and inline when that post failed), so `RegisterDragDrop` stays off the
+/// startup first-frame path.
+pub(super) fn register_drop_target(
+    hwnd: HWND,
+    queue: &CommandQueue,
+    view: &ViewCell,
+    behavior: &Rc<Behavior>,
+    slot: &RefCell<Option<DropTargetRegistration>>,
+) {
+    if slot.borrow().is_some() {
+        return;
+    }
+    let handler = FenceDropHandler {
+        queue: queue.clone(),
+        view: view.clone(),
+        kind: DropKind::None,
+        behavior: behavior.clone(),
+        helper: None,
+        data: None,
+        last_description: None,
+        right_button: false,
+        over_stats: Default::default(),
+        source_volume: None,
+        desktop: None,
+    };
+    let registration = DropTargetRegistration::register(hwnd, Box::new(handler))
+        .map_err(|e| tracing::warn!(error = %e, "RegisterDragDrop failed"))
+        .ok();
+    *slot.borrow_mut() = registration;
+}
+
 /// Grants the fence the focus session (SetForegroundWindow) and reconciles the optimistic
 /// accent the click already painted: a WS_EX_NOACTIVATE tool window the system refuses to
 /// activate never receives WM_ACTIVATE, so without this check its selection would stay in
@@ -130,6 +162,9 @@ pub(super) struct HandlerCtx {
     /// The other selected fences moving along with this one in the system move loop (a title
     /// drag of a fence in the desktop selection); empty otherwise.
     pub(super) group: RefCell<Vec<GroupMember>>,
+    /// The fence's OLE drop target registration, stored here once `WM_APP_REGISTER_DROP` runs
+    /// and shared with `FenceWindow` so dropping the window revokes it.
+    pub(super) drop_target: Rc<RefCell<Option<DropTargetRegistration>>>,
 }
 
 impl FenceWindow {
@@ -137,6 +172,7 @@ impl FenceWindow {
         fctx: &FenceContext,
         fence_id: FenceId,
         view: Rc<RefCell<Option<FenceViewState>>>,
+        drop_target: Rc<RefCell<Option<DropTargetRegistration>>>,
     ) -> MessageHandler {
         let ctx = HandlerCtx {
             fence_id,
@@ -158,6 +194,7 @@ impl FenceWindow {
             merge_target: Cell::new(0isize),
             merge_at: Cell::new((i32::MIN, i32::MIN)),
             group: RefCell::new(Vec::new()),
+            drop_target,
         };
         let trace_test_input = cfg!(debug_assertions)
             && pecofence_core::brand::var_os("PECOFENCE_UI_TEST_WINDOWS").is_some();
@@ -233,6 +270,7 @@ impl FenceWindow {
                     msg::WM_MOVE => nc::on_move(h, hwnd, wparam, lparam),
                     msg::WM_SHOWWINDOW => misc::on_showwindow(h, hwnd, wparam, lparam),
                     WM_APP_SET_VISIBLE => misc::on_app_set_visible(h, hwnd, wparam, lparam),
+                    WM_APP_REGISTER_DROP => misc::on_register_drop(h, hwnd, wparam, lparam),
                     WM_APP_TAB_SWAP_DONE => misc::on_app_tab_swap_done(h, hwnd, wparam, lparam),
                     WM_APP_TAB_RAIL => misc::on_app_tab_rail(h, hwnd, wparam, lparam),
                     WM_APP_FADE_DONE => misc::on_app_fade_done(h, hwnd, wparam, lparam),
@@ -292,6 +330,9 @@ impl FenceWindow {
                             || wparam == TIMER_EDGE_HIDE_POLL =>
                     {
                         timers::on_timer_edge_hide(h, hwnd, wparam, lparam)
+                    }
+                    msg::WM_TIMER if wparam == TIMER_AMBIENT => {
+                        timers::on_timer_ambient(h, hwnd, wparam, lparam)
                     }
                     msg::WM_ENTERMENULOOP => timers::on_entermenuloop(h, hwnd, wparam, lparam),
                     msg::WM_EXITMENULOOP => timers::on_exitmenuloop(h, hwnd, wparam, lparam),

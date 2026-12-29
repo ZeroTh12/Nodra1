@@ -46,6 +46,9 @@ pub const WM_APP_STARTUP_BACKDROPS: u32 = msg::WM_APP + 16;
 pub const WM_APP_STARTUP_TASK: u32 = msg::WM_APP + 17;
 /// A file in the custom themes folder changed (watcher thread → UI thread).
 pub const WM_APP_THEMES_CHANGED: u32 = msg::WM_APP + 18;
+/// Posted to a freshly drawn fence window: register its OLE drop target off the first-frame
+/// path (`RegisterDragDrop` loads OLE's drag-drop pieces and is not needed to paint).
+pub const WM_APP_REGISTER_DROP: u32 = msg::WM_APP + 19;
 
 /// What a file drop does with the dropped paths (Explorer's Move / Copy / Create shortcut, the
 /// effect the drop target reported).

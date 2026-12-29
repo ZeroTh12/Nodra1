@@ -35,6 +35,16 @@ pub const DEFAULT_LABEL_LINE_H: f32 = 16.0;
 /// multi-line CJK labels from visually running together in narrow panes.
 pub const ICON_LABEL_SIDE_INSET: f32 = 8.0;
 
+/// Vertical padding above and below the single line of text in the hover-name bar at the
+/// bottom of a fence content area (DIPs).
+pub const HOVER_NAME_PAD_Y: f32 = 6.0;
+
+/// Height of the dedicated hover-name bar (DIPs) for a line height: the line plus its padding,
+/// with a sensible minimum so a short / missing measurement still reserves a readable band.
+pub fn hover_name_bar_h(line_h: f32) -> f32 {
+    line_h.max(1.0) + HOVER_NAME_PAD_Y * 2.0
+}
+
 /// Titles and tab captions at the four title sizes (12 / 14 / 16 / 18 px), rebuilt when a
 /// theme names its own title font.
 struct TitleFonts {
@@ -266,6 +276,11 @@ pub struct RowsDraw<'a> {
     /// The rows end here (surface DIPs): 「调整大小时按整行整列对齐」 leaves the height under
     /// the whole rows empty. `f32::INFINITY` = the surface's bottom.
     pub rows_bottom: f32,
+    /// Hover name drawn in the dedicated bar at the bottom of the content area (None = hidden).
+    pub hover_name: Option<&'a str>,
+    /// Height (DIPs) of the hover-name bar at the bottom of the content surface, reserved even
+    /// while no name is showing so icons never sit under the bar. 0 = no bar (old callers).
+    pub hover_name_bar: f32,
 }
 
 /// Pixel snapping for hairlines. The panel applies a uniform DIP→px scale, so a 1 DIP stroke
@@ -594,6 +609,86 @@ pub fn header_control_radius(theme: &Theme, rect: Rect) -> f32 {
     }
 }
 
+/// The selected tab's pill, drawn as a soft vertical gradient with a hairline top highlight
+/// instead of one flat fill: a single translucent rectangle reads as a grey smudge on a
+/// colourful wallpaper, while a two-stop gradient keeps a sense of a raised surface.
+fn selected_pill(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    rect: Rect,
+    alpha: f32,
+    scale: f32,
+) -> Result<()> {
+    if alpha <= 0.0 {
+        return Ok(());
+    }
+    let radius = header_control_radius(theme, rect);
+    let hair: f32 = (1.0 / scale.max(1.0)).max(0.5);
+    // Three layers instead of one flat rectangle, because a single translucent fill over a
+    // colourful wallpaper reads as a grey smudge:
+    //   1. a vertical gradient, stronger at the top — the panel material's "lit from above",
+    //   2. a hairline highlight along the top edge, so the pill looks raised rather than cut out,
+    //   3. a hairline border all round, which is what keeps the shape crisp where the gradient
+    //      meets a busy backdrop.
+    let top = with_alpha(theme.tab_active_fill, alpha * 1.18);
+    let bottom = with_alpha(theme.tab_active_fill, alpha * 0.68);
+    let gradient = session.create_linear_gradient(
+        Vector2::new(rect.left, rect.top),
+        Vector2::new(rect.left, rect.bottom),
+        &[GradientStop::new(0.0, top), GradientStop::new(1.0, bottom)],
+    )?;
+    session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &gradient);
+
+    // The border: a quiet outline, never the accent — the accent belongs to the underline.
+    let border = session.create_solid_brush(with_alpha(theme.stroke, alpha * 0.9))?;
+    session.draw_rounded_rect(&RoundedRect::uniform(rect, radius), &border, hair);
+
+    // The inner highlight, inset by the same radius so it follows the rounded top corners
+    // instead of poking out of them.
+    let highlight = session.create_solid_brush(with_alpha(theme.glass_rim_top, alpha * 0.55))?;
+    let inset = radius * 0.6;
+    let band = Rect::from_xywh(
+        rect.left + inset,
+        rect.top + hair,
+        (rect.width() - inset * 2.0).max(1.0),
+        hair,
+    );
+    session.fill_rounded_rect(&RoundedRect::uniform(band, hair * 0.5), &highlight);
+    Ok(())
+}
+
+/// The hue the selected tab's underline is centred on.
+///
+/// Derived from the tab's place in the strip so neighbours differ visibly — that is what makes
+/// switching read as a change of state rather than the same yellow line moving. A tab with its
+/// own colour is centred on that colour's hue instead, so a colour-coded strip stays coded.
+fn tab_hue(tabs: &[TabDraw<'_>], index: Option<usize>) -> f32 {
+    match index.and_then(|i| tabs.get(i)).and_then(|t| t.color) {
+        Some(c) if c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) > 0.02 => rgb_hue(c),
+        // No colour of its own: walk the wheel by a golden-angle-ish step from a warm start,
+        // so any number of tabs spreads out and adjacent ones always differ.
+        _ => 0.08 + index.unwrap_or(0) as f32 * 0.19,
+    }
+}
+
+/// Hue of an sRGB colour in turns (0..1); 0 for a neutral grey.
+fn rgb_hue(c: ColorF) -> f32 {
+    let max = c.r.max(c.g).max(c.b);
+    let min = c.r.min(c.g).min(c.b);
+    let d = max - min;
+    if d <= f32::EPSILON {
+        return 0.0;
+    }
+    let h = if max == c.r {
+        ((c.g - c.b) / d).rem_euclid(6.0)
+    } else if max == c.g {
+        (c.b - c.r) / d + 2.0
+    } else {
+        (c.r - c.g) / d + 4.0
+    };
+    (h / 6.0).rem_euclid(1.0)
+}
+
 /// Room a folder glyph takes before a tab caption (DIPs).
 const TAB_ICON_W: f32 = 20.0;
 
@@ -845,6 +940,199 @@ fn draw_plate(
         let veil = session.create_solid_brush(with_alpha(theme.opacity_veil(opacity), plate_a))?;
         session.fill_rounded_rect(&RoundedRect::uniform(outer, radius), &veil);
     }
+    if theme.panel.is_custom() && plate_a > 0.0 {
+        // The 180° panel gradient (top → bottom) and the 1 px inner highlight along the top
+        // edge. Built-in styles carry `PanelMaterial::NONE`, so this block is skipped for them
+        // and their established drawing path stays byte-identical.
+        if let Some((top, bottom)) = theme.panel.gradient {
+            let mut a = top;
+            a.a *= plate_a;
+            let mut b = bottom;
+            b.a *= plate_a;
+            let gradient = session.create_linear_gradient(
+                Vector2::new(outer.left, plate_top),
+                Vector2::new(outer.left, outer.bottom),
+                &[GradientStop::new(0.0, a), GradientStop::new(1.0, b)],
+            )?;
+            session.fill_rounded_rect(&RoundedRect::uniform(outer, radius), &gradient);
+        }
+        // The frosty glass depth for `kind = "snow"`: light pools, refraction sheens and a
+        // frozen vignette over the base gradient, under the grain and the falling crystals.
+        if theme.snow.is_on() && plate_a > 0.0 {
+            crate::snow::draw_backdrop(session, theme, outer, radius, plate_a)?;
+        }
+        // The theme's interior washes, drifting slowly under the icons. Each is a radial that
+        // fades to nothing well inside the plate, so no clip is needed at the rounded corners
+        // and the washes never fight the rim. `drift_phase` walks the cycle; a still phase
+        // simply means a still backdrop.
+        if theme.backdrop.is_on() && plate_a > 0.0 {
+            let phase = theme.drift_phase.rem_euclid(1.0);
+            // Two washes on opposite phases, so one swells while the other recedes.
+            for (i, layer) in [theme.backdrop.layer1, theme.backdrop.layer2]
+                .into_iter()
+                .enumerate()
+            {
+                if layer.a <= 0.0 {
+                    continue;
+                }
+                let swing = (phase * std::f32::consts::TAU + i as f32 * std::f32::consts::PI).sin();
+                // Radius: the smaller half-dimension keeps the fade inside the plate.
+                let r = (outer.width().min(outer.height()) * 0.52).max(24.0);
+                // The centre wanders within the middle band only, never towards an edge.
+                let cx = outer.left
+                    + outer.width() * (0.34 + 0.10 * i as f32)
+                    + outer.width() * 0.07 * swing;
+                let cy = outer.top
+                    + outer.height() * (0.30 + 0.28 * i as f32)
+                    + outer.height() * 0.06 * swing;
+                let mut core = layer;
+                core.a *= plate_a;
+                let brush = session.create_radial_gradient(
+                    Vector2::new(cx, cy),
+                    r,
+                    r,
+                    &[
+                        GradientStop::new(0.0, core),
+                        GradientStop::new(0.55, with_alpha(core, 0.45)),
+                        GradientStop::new(1.0, ColorF::TRANSPARENT),
+                    ],
+                )?;
+                session.fill_rounded_rect(&RoundedRect::uniform(outer, radius), &brush);
+            }
+        }
+        // A film of grain over the washes. Wide gradients band on an 8-bit surface; a 3 %
+        // noise layer dithers them into something that reads as material. Built-in styles
+        // never reach this block, so their acrylic grain is untouched.
+        let grain = theme
+            .material
+            .noise
+            .clamp(0.0, crate::custom_theme::GRAIN_CEILING);
+        if grain > 0.0 {
+            let tile = crate::backdrop::noise_tile();
+            let noise = bitmaps.get_or_upload(session, NOISE_BITMAP_KEY, tile)?;
+            let step = crate::backdrop::NOISE_TILE_PX as f32 / scale.max(0.5);
+            let alpha = grain * plate_a;
+            // Tiled from the plate's own top-left: the plate covers the title row too, so the
+            // whole `outer` is the surface that carries the grain.
+            let mut y = outer.top;
+            while y < outer.bottom {
+                let mut x = outer.left;
+                while x < outer.right {
+                    session.draw_bitmap(&noise, &Rect::from_xywh(x, y, step, step), alpha);
+                    x += step;
+                }
+                y += step;
+            }
+        }
+        // Falling snow for `kind = "snow"`: the crystals sit on the panel behind the icons, over
+        // the grain and below the active glow so focus still warms the whole plate.
+        if theme.snow.is_on() && plate_a > 0.0 {
+            crate::snow::draw(session, bitmaps, theme, outer, plate_a, scale)?;
+        }
+        // The active fence's glow. The window is exactly the plate — there is no margin to paint
+        // an outward halo into, and the shadow window behind it belongs to the system shadow — so
+        // the glow is drawn INSIDE the silhouette, as light gathering along each edge and fading
+        // inward over 16 DIP. Four passes of the whole rounded rect with a one-sided gradient: the
+        // rounded fill does the clipping, so nothing spills past a corner.
+        if let Some(glow) = theme.panel.glow
+            && theme.attention > 0.0
+            && plate_a > 0.0
+        {
+            let strength = theme.attention.clamp(0.0, 1.0) * glow.a * plate_a;
+            if strength > 0.01 {
+                const DEPTH: f32 = 16.0;
+                let core = with_alpha(glow, strength);
+                let clear = ColorF::TRANSPARENT;
+                let shape = RoundedRect::uniform(outer, radius);
+                // One pass per edge: the gradient runs from the rim inwards, and the rounded
+                // fill clips it to the silhouette.
+                let edges = [
+                    (
+                        Vector2::new(outer.left, outer.top),
+                        Vector2::new(outer.left, outer.top + DEPTH),
+                    ),
+                    (
+                        Vector2::new(outer.left, outer.bottom),
+                        Vector2::new(outer.left, outer.bottom - DEPTH),
+                    ),
+                    (
+                        Vector2::new(outer.left, outer.top),
+                        Vector2::new(outer.left + DEPTH, outer.top),
+                    ),
+                    (
+                        Vector2::new(outer.right, outer.top),
+                        Vector2::new(outer.right - DEPTH, outer.top),
+                    ),
+                ];
+                for (from, to) in edges {
+                    let brush = session.create_linear_gradient(
+                        from,
+                        to,
+                        &[GradientStop::new(0.0, core), GradientStop::new(1.0, clear)],
+                    )?;
+                    session.fill_rounded_rect(&shape, &brush);
+                }
+            }
+        }
+        // The highlight is the brightest along the top edge and fades over one device pixel,
+        // which is what reads as a lit panel rather than a flat fill.
+        let mut highlight = theme.panel.top_highlight;
+        highlight.a *= plate_a;
+        if highlight.a > 0.0 {
+            let hair = px.hair();
+            let band = Rect::from_xywh(
+                outer.left + radius * 0.35,
+                plate_top,
+                (outer.width() - radius * 0.7).max(1.0),
+                hair,
+            );
+            let fade = session.create_linear_gradient(
+                Vector2::new(band.left, 0.0),
+                Vector2::new(band.right, 0.0),
+                &[
+                    GradientStop::new(0.0, ColorF::TRANSPARENT),
+                    GradientStop::new(0.25, highlight),
+                    GradientStop::new(0.75, highlight),
+                    GradientStop::new(1.0, ColorF::TRANSPARENT),
+                ],
+            )?;
+            session.fill_rect(&band, &fade);
+        }
+        // The gold thread: the accent as a hairline that fades in from both ends. It sits one
+        // pixel under the highlight so the panel's top edge reads as inlaid metal rather than
+        // a printed line, and it brightens with the pill state like the rest of the chrome.
+        if let Some(edge) = theme.panel.edge_line {
+            // The thread is what tells the eye the panel is inlaid metal; on a decor theme it
+            // carries a little more weight, since the tiles below are lit the same way.
+            let weight = if theme.tile.is_on() { 1.35 } else { 1.0 };
+            let a = edge.a * weight * plate_a * (1.0 + 0.35 * pill_a);
+            if a > 0.0 {
+                let hair = px.hair();
+                let inset = (radius * 0.9).max(8.0);
+                let right = (outer.width() - inset).max(inset + 1.0);
+                let thread = session.create_linear_gradient(
+                    Vector2::new(outer.left + inset, 0.0),
+                    Vector2::new(outer.left + right, 0.0),
+                    &[
+                        GradientStop::new(0.0, ColorF::TRANSPARENT),
+                        GradientStop::new(0.30, with_alpha(edge, a * 0.55)),
+                        GradientStop::new(0.50, with_alpha(edge, a)),
+                        GradientStop::new(0.70, with_alpha(edge, a * 0.55)),
+                        GradientStop::new(1.0, ColorF::TRANSPARENT),
+                    ],
+                )?;
+                session.fill_rect(
+                    &Rect::from_xywh(
+                        outer.left + inset,
+                        plate_top + hair * 2.0,
+                        (right - inset).max(1.0),
+                        hair,
+                    ),
+                    &thread,
+                );
+            }
+        }
+    }
     if let Some(mut tint) = style.tint {
         // Per-fence colour: a translucent wash so the glass still reads as glass.
         tint.a = 0.22 * plate_a;
@@ -946,7 +1234,17 @@ fn draw_plate(
         )?;
         session.draw_rounded_rect(&rim_rect, &rim, px.hair());
     } else {
-        let stroke = session.create_solid_brush(with_alpha(theme.stroke, plate_a))?;
+        // A custom theme names its own rim, and it brightens as this fence gains the
+        // foreground: the frame lighting up is the clearest "you are working in here" cue and
+        // costs one lerp. Built-in styles keep the plain stroke.
+        let base = theme.panel.rim.unwrap_or(theme.stroke);
+        let rim_color = match theme.panel.rim_active {
+            Some(active) if theme.attention > 0.0 => {
+                lerp(base, active, theme.attention.clamp(0.0, 1.0))
+            }
+            _ => base,
+        };
+        let stroke = session.create_solid_brush(with_alpha(rim_color, plate_a))?;
         session.draw_rounded_rect(&rim_rect, &stroke, px.hair());
     }
     Ok(())
@@ -1090,6 +1388,11 @@ pub struct ContentDraw<'a> {
     /// The items end here (surface DIPs): 「调整大小时按整行整列对齐」 leaves the height under
     /// the whole rows empty. `f32::INFINITY` = the surface's bottom.
     pub items_bottom: f32,
+    /// Hover name drawn in the dedicated bar at the bottom of the content area (None = hidden).
+    pub hover_name: Option<&'a str>,
+    /// Height (DIPs) of the hover-name bar at the bottom of the content surface, reserved even
+    /// while no name is showing so icons never sit under the bar. 0 = no bar (old callers).
+    pub hover_name_bar: f32,
 }
 
 /// The brushes an item-state pass needs, created once per content draw. The per-item alphas
@@ -1751,7 +2054,7 @@ impl FenceChrome {
         roll_t: f32,
         opacity: f32,
         tabs: &[TabDraw<'_>],
-        pill: Option<(f32, f32)>,
+        pill: Option<(f32, f32, f32)>,
         deco: TitleDeco,
         state: TitleState,
         style: FenceStyle,
@@ -1798,6 +2101,13 @@ impl FenceChrome {
                 state.hover,
                 style,
             )?;
+        }
+        // GPU snow lives next to the panel surface, so it needs to be told when the plate is
+        // no longer drawn (fully transparent fence) or when the theme switched away from snow.
+        if !theme.snow.is_on() {
+            crate::snow::clear();
+        } else if plate_a <= 0.0 {
+            crate::snow::hide();
         }
 
         // No header band, no divider: the title sits directly on the glass. Hovering a
@@ -1917,10 +2227,21 @@ impl FenceChrome {
         } else {
             None
         };
-        let text = session.create_solid_brush(with_alpha(
-            style.title_color.unwrap_or(foreground.text_primary),
-            title_a,
-        ))?;
+        // A decor theme titles its fences in its own quieter ink and warms it to the accent
+        // while the fence holds the foreground — the same "this one is yours" cue the rim
+        // gives, in type rather than in the frame. Built-in styles keep the primary ink.
+        let title_ink = style.title_color.unwrap_or_else(|| {
+            if foreground.tile.is_on() {
+                lerp(
+                    foreground.text_secondary,
+                    foreground.accent,
+                    foreground.attention.clamp(0.0, 1.0) * 0.85,
+                )
+            } else {
+                foreground.text_primary
+            }
+        });
+        let text = session.create_solid_brush(with_alpha(title_ink, title_a))?;
         let secondary =
             session.create_solid_brush(with_alpha(foreground.text_secondary, title_a))?;
         let tertiary = session.create_solid_brush(with_alpha(foreground.text_tertiary, title_a))?;
@@ -1959,23 +2280,65 @@ impl FenceChrome {
             let inset = if theme.liquid_glass { 4.0 } else { 6.0 };
             let pill_h = (title_h - inset * 2.0).max(0.0);
             let tab_rect = |x, w| Rect::from_xywh(x, inset, w, pill_h);
-            let marker = |x: f32, w: f32, color: ColorF, alpha: f32| -> Result<()> {
-                let marker_w = (w - 24.0).clamp(0.0, 20.0);
-                if marker_w > 0.0 {
-                    let brush = session.create_solid_brush(with_alpha(color, alpha))?;
-                    session.fill_rounded_rect(
-                        &RoundedRect::uniform(
-                            Rect::from_xywh(
-                                x + (w - marker_w) * 0.5,
-                                title_h - inset - 3.0,
-                                marker_w,
-                                2.0,
-                            ),
-                            1.0,
-                        ),
-                        &brush,
-                    );
+            // The selected tab's underline: a spectrum rather than one flat accent colour.
+            //
+            // A tab with its own colour keeps that colour as the centre of its sweep, so a
+            // colour-coded strip still reads as coded; a plain tab sweeps the full wheel. The
+            // phase comes from the tab's position in the strip, so two neighbours never show
+            // the same hue and switching between them is visible even when the pill glides.
+            let spectrum = |x: f32, w: f32, alpha: f32, phase: f32| -> Result<()> {
+                // Wide enough for the hues to read as a spectrum: a 20 DIP dash across a
+                // quarter of the wheel looks like one colour with a slight shift, which is
+                // what the flat accent line already looked like. The caption inset stays
+                // respected (the line never runs past the pill's own padding).
+                let marker_w = (w - 16.0).clamp(0.0, 96.0);
+                if marker_w <= 0.0 || alpha <= 0.0 {
+                    return Ok(());
                 }
+                // Dark panels want a luminous line; light panels need a deeper one to stay
+                // visible against a pale plate.
+                // A muted 45 % saturation keeps six hues distinguishable on a 20 DIP line
+                // without turning the strip into a warning light. The lightness split keeps
+                // the line bright on a dark plate and deep on a pale one.
+                let (sat, lightness) = if theme.mode == crate::theme::ThemeMode::Dark {
+                    (0.45, 0.58)
+                } else {
+                    (0.42, 0.40)
+                };
+                // Two device pixels tall on a 100 % display, a hair more when the DPI asks
+                // for it, so the line stays crisp instead of blurring into a smear.
+                let marker_h = (2.0 * scale).round().max(2.0) / scale.max(1.0);
+                // More stops than hues: a smooth sweep needs a few samples between the ends,
+                // and a gradient object per redraw is cheap next to the text layout beside it.
+                const STEPS: usize = 7;
+                let mut stops = Vec::with_capacity(STEPS + 1);
+                for i in 0..=STEPS {
+                    let t = i as f32 / STEPS as f32;
+                    // Just over half the wheel across the line: adjacent hues are clearly
+                    // different, and the sweep still reads as one object rather than a flag.
+                    let hue = phase + (t - 0.5) * 0.55;
+                    stops.push(GradientStop::new(
+                        t,
+                        crate::theme::hsl_colour(hue, sat, lightness, alpha),
+                    ));
+                }
+                let gradient = session.create_linear_gradient(
+                    Vector2::new(x + (w - marker_w) * 0.5, 0.0),
+                    Vector2::new(x + (w + marker_w) * 0.5, 0.0),
+                    &stops,
+                )?;
+                session.fill_rounded_rect(
+                    &RoundedRect::uniform(
+                        Rect::from_xywh(
+                            x + (w - marker_w) * 0.5,
+                            title_h - inset - 3.0,
+                            marker_w,
+                            marker_h,
+                        ),
+                        marker_h * 0.5,
+                    ),
+                    &gradient,
+                );
                 Ok(())
             };
             // Paint the resting lenses first; the moving selection must stay above them.
@@ -1996,24 +2359,17 @@ impl FenceChrome {
                     )?;
                 }
             }
-            if let Some((x, w)) = pill {
+            if let Some((x, w, hue)) = pill {
                 let rect = tab_rect(x, w);
                 if theme.liquid_glass {
                     draw_header_glass(session, &backdrop, theme, scale, 0, rect, 0.78, title_a)?;
                 } else {
-                    let fill =
-                        session.create_solid_brush(with_alpha(theme.tab_active_fill, title_a))?;
-                    session.fill_rounded_rect(
-                        &RoundedRect::uniform(rect, header_control_radius(theme, rect)),
-                        &fill,
-                    );
+                    selected_pill(session, theme, rect, title_a, scale)?;
                 }
-                let color = tabs
-                    .iter()
-                    .find(|t| t.active)
-                    .and_then(|t| t.color)
-                    .unwrap_or(theme.accent);
-                marker(x, w, color, title_a)?;
+                // During the glide the underline travels with the pill, so the eye follows one
+                // object rather than a fill sliding under a line that has already jumped. Its
+                // hue comes from the tab the strip is switching *to*.
+                spectrum(x, w, title_a, hue)?;
             }
             // A dragged tab (lens, marker and caption) is always above its neighbours.
             for tab in tabs
@@ -2080,12 +2436,11 @@ impl FenceChrome {
                 } else {
                     (tab.x, tab.w)
                 };
+                // While the pill glides, the underline is drawn once at the tweened place
+                // above; drawing it here as well would leave two lines mid-flight.
                 if pill.is_none() && tab.active {
-                    marker(marker_x, marker_w, tab.color.unwrap_or(theme.accent), ta)?;
-                } else if !tab.active
-                    && let Some(color) = tab.color
-                {
-                    marker(marker_x, marker_w, color, ta * 0.7)?;
+                    let phase = tab_hue(tabs, tabs.iter().position(|t| t.active));
+                    spectrum(marker_x, marker_w, ta, phase)?;
                 }
                 let foreground =
                     header_foreground(&backdrop, theme, tab.key, rect, scale, opacity, style.tint);
@@ -2358,7 +2713,7 @@ impl FenceChrome {
         opacity: f32,
         tint: Option<ColorF>,
         tabs: &[TabDraw<'_>],
-        pill: Option<(f32, f32)>,
+        pill: Option<(f32, f32, f32)>,
         halo: Option<&Brush>,
         rail_w: f32,
         height: f32,
@@ -2426,7 +2781,7 @@ impl FenceChrome {
                 Ok(())
             }
         };
-        if let Some((y, h)) = pill {
+        if let Some((y, h, _)) = pill {
             selected(row(y, h), expanded)?;
         }
         let colored = tabs.iter().any(|t| t.color.is_some());
@@ -2921,7 +3276,7 @@ impl FenceChrome {
         if let Some(text) = rows.empty_text
             && rows.rows.is_empty()
         {
-            let avail = (height - header_h).max(0.0);
+            let avail = (height - header_h - rows.hover_name_bar).max(0.0);
             let y0 = empty_text_top(avail);
             session.draw_text(
                 text,
@@ -2935,6 +3290,66 @@ impl FenceChrome {
                 &secondary,
             );
         }
+
+        if rows.hover_name_bar > 0.0 {
+            self.draw_hover_name(
+                session,
+                theme,
+                scale,
+                width,
+                height,
+                rows.hover_name_bar,
+                rows.hover_name,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Paints the dedicated hover-name bar at the bottom of the content surface: `bar_h` DIPs
+    /// tall, separated from the items by a hairline, with the name as one centred line of the
+    /// label font ellipsized to the bar's inner width (plain ink; a halo keeps it readable over
+    /// wallpaper and glass). The band exists whether or not a name is showing, so the items and
+    /// scrollbar are laid out above it and a long name can never be covered.
+    fn draw_hover_name(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        scale: f32,
+        width: f32,
+        height: f32,
+        bar_h: f32,
+        name: Option<&str>,
+    ) -> Result<()> {
+        let px = Px::new(scale);
+        let top = (height - bar_h).max(0.0);
+        // The bar is its own strip: a faint layer over the plate and a hairline above it, so it
+        // reads as a separate region even when no name is showing.
+        let band = Rect::from_xywh(0.0, top, width, bar_h);
+        let wash = session.create_solid_brush(with_alpha(theme.layer_fill, 0.45))?;
+        session.fill_rect(&band, &wash);
+        let line = session.create_solid_brush(theme.stroke)?;
+        session.fill_rect(
+            &Rect::from_xywh(8.0, px.snap(top), (width - 16.0).max(0.0), px.hair()),
+            &line,
+        );
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let format = self.label_format();
+        let room = (width - 24.0).max(1.0);
+        let text = crate::text::fit_width(name, &format, room);
+        if text.is_empty() {
+            return Ok(());
+        }
+        let line_h = self.label_line_h().max(1.0);
+        let rect = Rect::from_xywh(12.0, (top + (bar_h - line_h) * 0.5).max(0.0), room, line_h);
+        let ink = session.create_solid_brush(theme.text_primary)?;
+        let halo = if theme.liquid_glass || theme.text_halo {
+            Some(session.create_solid_brush(halo_color(theme.text_primary, 1.0))?)
+        } else {
+            None
+        };
+        draw_caption(session, &text, &format, &rect, &ink, halo.as_ref());
         Ok(())
     }
 
@@ -3077,21 +3492,300 @@ impl FenceChrome {
             && content.items.is_empty()
         {
             let secondary = session.create_solid_brush(theme.text_secondary)?;
-            let y0 = empty_text_top(height);
+            let avail = (height - content.hover_name_bar).max(0.0);
+            let y0 = empty_text_top(avail);
             session.draw_text(
                 text,
                 &self.empty_format,
-                &Rect::from_xywh(12.0, y0, (width - 24.0).max(0.0), (height - y0).max(0.0)),
+                &Rect::from_xywh(12.0, y0, (width - 24.0).max(0.0), (avail - y0).max(0.0)),
                 &secondary,
             );
+        }
+
+        if content.hover_name_bar > 0.0 {
+            self.draw_hover_name(
+                session,
+                theme,
+                scale,
+                width,
+                height,
+                content.hover_name_bar,
+                content.hover_name,
+            )?;
         }
         Ok(())
     }
 }
 
+/// The lit tile behind one grid icon: a shallow top-to-bottom gradient, a 1 px edge and the
+/// inner highlight along the top. Drawn from the space the layout already reserves —
+/// `icon_top` above and `label_gap` below — so a tile never overlaps the caption, whatever
+/// the spacing setting.
+#[allow(clippy::too_many_arguments)]
+fn draw_icon_tile(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    px: Px,
+    icon_x: f32,
+    icon_y: f32,
+    icon_size: f32,
+    icon_top: f32,
+    label_gap: f32,
+    hover: f32,
+) -> Result<()> {
+    let t = &theme.tile;
+    // Stay inside the reserved space: two device pixels of clearance keep the edge crisp
+    // instead of clipping against the caption.
+    let rect = tile_rect(icon_x, icon_y, icon_size, icon_top, label_gap);
+    if t.glass {
+        return draw_glass_lens_tile(session, theme, px, rect, hover);
+    }
+    let radius = (rect.height() * 0.22).clamp(4.0, 12.0);
+    let hover = hover.clamp(0.0, 1.0);
+    // The border lightens towards the accent as the pointer arrives; the fill stays put so
+    // hover reads as "lit" rather than "a different tile".
+    let gradient = session.create_linear_gradient(
+        Vector2::new(rect.left, rect.top),
+        Vector2::new(rect.left, rect.bottom),
+        &[
+            GradientStop::new(0.0, t.top),
+            GradientStop::new(1.0, t.bottom),
+        ],
+    )?;
+    session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &gradient);
+    let border = lerp(t.border, t.border_hover, hover);
+    if border.a > 0.0 {
+        let brush = session.create_solid_brush(border)?;
+        session.draw_rounded_rect(&RoundedRect::uniform(rect, radius), &brush, px.hair());
+    }
+    // A diagonal sheen that fades in with the pointer: the tile catching the light. It is a
+    // static band, not a sweep — a 600 ms animation on every icon the cursor crosses is noise,
+    // and this reads the same at rest.
+    if hover > 0.0 {
+        let sheen = session.create_linear_gradient(
+            Vector2::new(rect.left, rect.top),
+            Vector2::new(rect.right, rect.bottom),
+            &[
+                GradientStop::new(0.0, ColorF::TRANSPARENT),
+                GradientStop::new(0.34, ColorF::TRANSPARENT),
+                GradientStop::new(0.50, with_alpha(t.border_hover, 0.22 * hover)),
+                GradientStop::new(0.66, ColorF::TRANSPARENT),
+                GradientStop::new(1.0, ColorF::TRANSPARENT),
+            ],
+        )?;
+        session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &sheen);
+    }
+    // The same top highlight the panel uses, at the tile's smaller scale: it is what makes the
+    // tile read as a surface catching the light from above.
+    if t.highlight.a > 0.0 {
+        let band = Rect::from_xywh(
+            rect.left + radius * 0.5,
+            rect.top,
+            (rect.width() - radius).max(1.0),
+            px.hair(),
+        );
+        let brush = session.create_solid_brush(t.highlight)?;
+        session.fill_rounded_rect(&RoundedRect::uniform(band, px.hair() * 0.5), &brush);
+    }
+    Ok(())
+}
+
+/// The snow theme's icon tile: a static frosted-acrylic glass lens filling the tile's own
+/// reserved box (exact same outer bounds as the ordinary tile). It reads as a thick pane of
+/// acrylic over the panel behind it: a translucent cool-white body with a soft rim, an inner
+/// edge shadow, a diagonal glass sheen and a small top-edge specular highlight. No animation.
+fn draw_glass_lens_tile(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    px: Px,
+    rect: Rect,
+    hover: f32,
+) -> Result<()> {
+    let t = &theme.tile;
+    let hover = hover.clamp(0.0, 1.0);
+    let radius = (rect.height() * 0.22).clamp(4.0, 12.0);
+    let shape = RoundedRect::uniform(rect, radius);
+
+    // Soft outer glow that lifts the lens off the panel (stronger under the pointer).
+    let halo = 0.35 + 0.65 * hover;
+    let mut edge_glow = t.glass_tint;
+    edge_glow.a = 0.08 * halo;
+    let glow = session.create_radial_gradient(
+        Vector2::new(
+            rect.left + rect.width() * 0.5,
+            rect.top + rect.height() * 0.5,
+        ),
+        rect.width() * 0.78,
+        rect.height() * 0.80,
+        &[
+            GradientStop::new(0.0, ColorF::TRANSPARENT),
+            GradientStop::new(0.62, edge_glow),
+            GradientStop::new(1.0, ColorF::TRANSPARENT),
+        ],
+    )?;
+    session.fill_rounded_rect(&shape, &glow);
+
+    // Clear glass body: the surface tokens only whisper a cool tint over the wallpaper behind
+    // the tile (the tile is glass, not a painted card — every stop stays translucent, including
+    // the foot).
+    let mut body_top = t.top;
+    body_top.a = (body_top.a * 0.22).clamp(0.0, 1.0);
+    let mut body_bottom = t.bottom;
+    body_bottom.a = (body_bottom.a * 0.14).clamp(0.0, 1.0);
+    let mut body_foot = t.bottom;
+    body_foot.a = (body_foot.a * 0.10).clamp(0.0, 1.0);
+    let body = session.create_linear_gradient(
+        Vector2::new(rect.left, rect.top),
+        Vector2::new(rect.left, rect.bottom),
+        &[
+            GradientStop::new(0.0, body_top),
+            GradientStop::new(0.55, body_bottom),
+            GradientStop::new(1.0, body_foot),
+        ],
+    )?;
+    session.fill_rounded_rect(&shape, &body);
+
+    // Inner edge shadow: a thin band just inside the rim (bottom and sides), which is what
+    // makes a pane read as thick glass rather than a flat white card.
+    let mut inner_shadow = lerp(t.border, t.border_hover, hover);
+    inner_shadow.a = 0.12 + 0.08 * hover;
+    let inset = (px.hair() * 2.0).min(rect.height() * 0.08);
+    let inner_rect = Rect::from_xywh(
+        rect.left + inset,
+        rect.top + inset,
+        (rect.width() - inset * 2.0).max(1.0),
+        (rect.height() - inset * 2.0).max(1.0),
+    );
+    let inner = session.create_linear_gradient(
+        Vector2::new(inner_rect.left, inner_rect.top),
+        Vector2::new(inner_rect.left, inner_rect.bottom),
+        &[
+            GradientStop::new(0.0, ColorF::TRANSPARENT),
+            GradientStop::new(0.58, ColorF::TRANSPARENT),
+            GradientStop::new(0.90, inner_shadow),
+            GradientStop::new(1.0, ColorF::TRANSPARENT),
+        ],
+    )?;
+    session.fill_rounded_rect(
+        &RoundedRect::uniform(inner_rect, (radius - inset).max(0.0)),
+        &inner,
+    );
+
+    // Glass rim: a hairline bright edge that reads as the bevelled outer edge of the lens.
+    let border = lerp(t.border, t.border_hover, hover);
+    if border.a > 0.0 {
+        let brush = session.create_solid_brush(with_alpha(border, (border.a * 1.6).min(1.0)))?;
+        session.draw_rounded_rect(&shape, &brush, px.hair());
+    }
+
+    // Lens refraction: a soft radial light pooling in the upper-left of the pane, with the
+    // lower-right falling slightly darker, so the glass reads as a curved acrylic lens that
+    // bends the light behind it rather than a flat translucent card.
+    let lens_light = session.create_radial_gradient(
+        Vector2::new(
+            rect.left + rect.width() * 0.34,
+            rect.top + rect.height() * 0.30,
+        ),
+        rect.width() * 0.62,
+        rect.height() * 0.62,
+        &[
+            GradientStop::new(0.0, with_alpha(t.highlight, 0.30 + 0.10 * hover)),
+            GradientStop::new(0.52, with_alpha(t.highlight, 0.08)),
+            GradientStop::new(1.0, ColorF::TRANSPARENT),
+        ],
+    )?;
+    session.fill_rounded_rect(&shape, &lens_light);
+    let lens_shade = session.create_radial_gradient(
+        Vector2::new(
+            rect.left + rect.width() * 0.76,
+            rect.top + rect.height() * 0.80,
+        ),
+        rect.width() * 0.68,
+        rect.height() * 0.68,
+        &[
+            GradientStop::new(0.0, with_alpha(t.glass_tint, 0.16)),
+            GradientStop::new(0.55, with_alpha(t.glass_tint, 0.06)),
+            GradientStop::new(1.0, ColorF::TRANSPARENT),
+        ],
+    )?;
+    session.fill_rounded_rect(&shape, &lens_shade);
+
+    // Diagonal sheen: two narrow bright bands crossing the lens, like light bent through the
+    // rippled surface of acrylic. Static, and it brightens slightly under the pointer.
+    let sheen = session.create_linear_gradient(
+        Vector2::new(rect.left, rect.top),
+        Vector2::new(rect.right, rect.bottom),
+        &[
+            GradientStop::new(0.0, ColorF::TRANSPARENT),
+            GradientStop::new(0.30, ColorF::TRANSPARENT),
+            GradientStop::new(
+                0.40,
+                with_alpha(t.highlight, (0.26 + 0.12 * hover).min(1.0)),
+            ),
+            GradientStop::new(0.46, with_alpha(t.highlight, 0.08)),
+            GradientStop::new(0.54, ColorF::TRANSPARENT),
+            GradientStop::new(0.66, ColorF::TRANSPARENT),
+            GradientStop::new(0.72, with_alpha(t.highlight, 0.10)),
+            GradientStop::new(0.78, ColorF::TRANSPARENT),
+            GradientStop::new(1.0, ColorF::TRANSPARENT),
+        ],
+    )?;
+    session.fill_rounded_rect(&shape, &sheen);
+
+    // Top specular: a short bright highlight on the upper edge, where the lens catches the
+    // skylight — the same idiom the panel uses, scaled down for the tile.
+    if t.highlight.a > 0.0 {
+        let spec = session.create_linear_gradient(
+            Vector2::new(rect.left, rect.top),
+            Vector2::new(rect.right, rect.top),
+            &[
+                GradientStop::new(0.0, ColorF::TRANSPARENT),
+                GradientStop::new(0.18, t.highlight),
+                GradientStop::new(0.72, with_alpha(t.highlight, t.highlight.a * 0.55)),
+                GradientStop::new(1.0, ColorF::TRANSPARENT),
+            ],
+        )?;
+        let band = Rect::from_xywh(
+            rect.left + radius * 0.6,
+            rect.top + px.hair() * 0.6,
+            (rect.width() - radius * 1.2).max(1.0),
+            px.hair() * 1.4,
+        );
+        session.fill_rounded_rect(&RoundedRect::uniform(band, px.hair() * 0.7), &spec);
+    }
+
+    // Bottom catch-light: a faint cool reflection along the lower edge.
+    let mut low = t.glass_tint;
+    low.a = 0.14 + 0.06 * hover;
+    let low_grad = session.create_linear_gradient(
+        Vector2::new(rect.left, rect.bottom),
+        Vector2::new(rect.left, rect.bottom - rect.height() * 0.34),
+        &[
+            GradientStop::new(0.0, low),
+            GradientStop::new(1.0, ColorF::TRANSPARENT),
+        ],
+    )?;
+    session.fill_rounded_rect(&shape, &low_grad);
+
+    Ok(())
+}
+
+/// The tile's reserved box in content DIPs: the icon's square plus the same side/top/bottom
+/// padding the ordinary tile and the glass lens share.
+fn tile_rect(icon_x: f32, icon_y: f32, icon_size: f32, icon_top: f32, label_gap: f32) -> Rect {
+    let pad_x = 5.0;
+    let pad_top = (icon_top - 2.0).clamp(1.0, 6.0);
+    let pad_bottom = (label_gap - 1.0).clamp(0.0, 4.0);
+    Rect::from_xywh(
+        icon_x - pad_x,
+        icon_y - pad_top,
+        icon_size + pad_x * 2.0,
+        icon_size + pad_top + pad_bottom,
+    )
+}
+
 impl FenceChrome {
-    /// One icon cell: state layers, icon box and label. `unfold` = (full name, line count):
-    /// the label grows to that many lines and the state pill grows with it (Windows desktop
+    /// One icon cell: state layers, icon box and label. `unfold` = (full name, line count):    /// the label grows to that many lines and the state pill grows with it (Windows desktop
     /// focused-icon behaviour); the content surface clips whatever runs past the bottom.
     #[allow(clippy::too_many_arguments)]
     fn draw_cell(
@@ -3121,13 +3815,17 @@ impl FenceChrome {
             cell.h - 4.0 + extra,
         );
         if alpha >= 1.0 {
+            // With tiles the pointer's feedback is the tile's own edge and sheen, so the
+            // full-cell wash would only add a grey slab under the caption. Selection, press
+            // and focus still draw as usual.
+            let hover = if theme.tile.is_on() { 0.0 } else { cell.hover };
             draw_item_state(
                 session,
                 theme,
                 state,
                 px,
                 rect,
-                cell.hover,
+                hover,
                 cell.selection,
                 content.selection_inactive,
                 cell.pressed,
@@ -3137,6 +3835,21 @@ impl FenceChrome {
         }
         let icon_x = cell.x + (cell.w - content.icon_size) / 2.0;
         let icon_y = cell.y + content.icon_top;
+        // A custom theme sets each icon on its own lit tile; the built-in styles carry
+        // `TileMaterial::NONE`, so their icons keep sitting straight on the plate.
+        if theme.tile.is_on() && alpha >= 0.999 {
+            draw_icon_tile(
+                session,
+                theme,
+                px,
+                icon_x,
+                icon_y,
+                content.icon_size,
+                content.icon_top,
+                content.label_gap,
+                cell.hover,
+            )?;
+        }
         draw_item_icon(
             session,
             theme,
@@ -3442,5 +4155,14 @@ mod tests {
         assert_eq!(empty_text_top(200.0), 48.0);
         assert_eq!(empty_text_top(60.0), 20.0);
         assert_eq!(empty_text_top(10.0), 0.0);
+    }
+
+    #[test]
+    fn hover_name_bar_height_tracks_the_label_line() {
+        // Default 16 DIP line: 6 DIP above and below it.
+        assert_eq!(hover_name_bar_h(DEFAULT_LABEL_LINE_H), 28.0);
+        assert_eq!(hover_name_bar_h(0.0), 13.0);
+        // A larger system font grows the bar with its line.
+        assert_eq!(hover_name_bar_h(24.0), 36.0);
     }
 }

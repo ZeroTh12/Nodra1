@@ -146,14 +146,14 @@ fn msvc_embed(out_dir: &Path, ico: &str) {
     }
 }
 
-/// Memory: DLLs a process needs only now and then are delay-loaded (WinHTTP for the update
-/// check; user32 and shell32 in the watchdog, which needs them once the app has exited), and
-/// the app runs on the segment heap, which packaged (Store) apps get by default. The manifest
-/// holds nothing else, so DPI awareness, common controls and OS compatibility are unchanged.
+/// Memory: DLLs a process needs only now and then are delay-loaded (user32 and shell32 in the
+/// watchdog, which needs them once the app has exited), and the app runs on the segment heap,
+/// which packaged (Store) apps get by default. The manifest holds nothing else, so DPI
+/// awareness, common controls and OS compatibility are unchanged. WinHTTP and WebView2Loader are
+/// resolved by the app itself on first use, so neither is imported at launch.
 fn link_options(out_dir: &Path) {
     let package = env::var("CARGO_PKG_NAME").unwrap_or_default();
     let delayed: &[&str] = match package.as_str() {
-        "pecofence" => &["winhttp.dll"],
         "pecofence-watchdog" => &["user32.dll", "shell32.dll"],
         _ => &[],
     };

@@ -59,6 +59,25 @@ pub(crate) fn note_draw() {
 }
 
 fn create_gpu(compositor: &Compositor, generation: u32, allow_warp: bool) -> Result<(Gpu, bool)> {
+    // `PECOFENCE_WARP=1` forces the software renderer. Not used in a normal run: it exists so a
+    // low-end machine's path can be exercised on a fast one (the resource tier, the glass
+    // effects and the ambient rate all follow `is_warp`), which is otherwise untestable without
+    // an old PC at hand.
+    let force_warp = pecofence_core::brand::var_os("PECOFENCE_WARP").is_some();
+    if force_warp && allow_warp {
+        tracing::info!("PECOFENCE_WARP set: using the software renderer");
+        let device = GpuDevice::new_warp()?;
+        let graphics = device.create_graphics_device(compositor)?;
+        return Ok((
+            Gpu {
+                device,
+                graphics,
+                generation,
+                is_warp: true,
+            },
+            true,
+        ));
+    }
     let (device, is_warp) = match GpuDevice::new() {
         Ok(d) => (d, false),
         Err(e) if allow_warp => {

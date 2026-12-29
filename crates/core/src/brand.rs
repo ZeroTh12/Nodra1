@@ -10,6 +10,9 @@ pub const DISPLAY_NAME: &str = "Nodra";
 /// Microsoft Store product id (Partner Center, packaging/msix/identity.json).
 pub const STORE_PRODUCT_ID: &str = "9MV6WG3XNWSX";
 pub const REPOSITORY_URL: &str = "https://github.com/ZeroTh12/Nodra1";
+/// The user manual the About page links to. The repository ships the same documents under
+/// `docs/`, so this stays readable even when the store listing is not set up.
+pub const MANUAL_URL: &str = "https://github.com/ZeroTh12/Nodra1/blob/main/docs/README.md";
 pub const LEGACY_DATA_DIR: &str = "OpenFence";
 pub const LEGACY_AUTOSTART: &str = "openFence";
 

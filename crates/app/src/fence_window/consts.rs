@@ -59,6 +59,9 @@ pub(super) const EDGE_HIDE_PROBE_MS: u32 = 300;
 /// 感应区厚度（DIP）。Windows 11 的"拖出边缘取消贴靠"也用 8 DIP 左右，选 10 留余量；
 /// 低于任务栏的边仍然用 MonitorInfo.work_area，所以感应区不会塞进任务栏。
 pub(super) const EDGE_HIDE_ZONE_DIP: i32 = 10;
+/// 栅栏离工作区边缘多近才参与贴边隐藏（DIP）。吸附间距默认 8 DIP，再留一点余量避免
+/// 浮点 / DPI 舍入把恰好吸附的栅栏判成"不在边缘"。
+pub(super) const EDGE_HIDE_REACH_DIP: i32 = 16;
 /// 贴边隐藏/滑出的总时长（ms）。250ms = Fluent 的容器变换曲线值，和 roll_up 对齐。
 pub(super) const EDGE_HIDE_DURATION_MS: u32 = 250;
 /// 栅栏完全滑出后，在屏幕外保留多少 DIP（避免 SetWindowPos 把它裁成 0 宽/高）。
@@ -70,6 +73,9 @@ pub(super) const EDGE_HIDE_POLL_MS: u32 = 120;
 pub(super) const TIMER_EDGE_HIDE_LINGER: usize = 51;
 pub(super) const TIMER_EDGE_HIDE_PROBE: usize = 52;
 pub(super) const TIMER_EDGE_HIDE_POLL: usize = 53;
+/// One-shot wakeup for a custom theme's ambient animation (breath / drift): fires one
+/// pacing interval after an ambient draw and asks the frame clock for the next frame.
+pub(super) const TIMER_AMBIENT: usize = 54;
 /// Minimum spacing between two cell-grid re-layouts while the user drags a fence's edge: one
 /// compositor frame. The chrome (plate, rim, clip) still follows every WM_SIZE, so the frame
 /// keeps up with the pointer; the content re-flows on the next beat, close enough that it never

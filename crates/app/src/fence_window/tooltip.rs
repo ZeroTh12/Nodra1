@@ -1,4 +1,5 @@
-//! Infotip target / arming / show / hide (comctl32 TME_HOVER + TTDT_RESHOW + auto-pop emulation).
+//! Hover-name target / arming / show / hide (TME_HOVER + TTDT_RESHOW + auto-pop emulation).
+//! The name is drawn by the fence itself (see `FenceChrome::draw_content`), not by a window.
 
 use super::*;
 
@@ -26,6 +27,17 @@ pub(super) fn tip_hover_moved(anchor: (i32, i32), pt: (i32, i32), rect: (i32, i3
     (pt.0 - anchor.0).abs() >= (rect.0 / 2).max(1) || (pt.1 - anchor.1).abs() >= (rect.1 / 2).max(1)
 }
 
+/// `SPI_GETMOUSEHOVERTIME`: how long Explorer waits before an infotip (default 400 ms).
+pub(super) fn hover_delay_ms() -> u32 {
+    pecofence_platform::sysparams::mouse_hover_time_ms()
+}
+
+/// comctl32 `TTDT_RESHOW` default: `GetDoubleClickTime() / 5` (100 ms) — the delay before a
+/// tip re-shows when the pointer moves onto a neighbouring target while one was just up.
+fn reshow_delay_ms() -> u32 {
+    (pecofence_platform::sysparams::double_click_time_ms() / 5).clamp(50, 500)
+}
+
 impl FenceViewState {
     /// What an infotip at a client-pixel point would describe. `hit` is the hover-filtered
     /// item hit (None over the scrollbar hot zone / title controls), so the tip can never
@@ -45,34 +57,35 @@ impl FenceViewState {
         hit.map(TipTarget::Item)
     }
 
-    /// NOTE: `TTM_TRACKACTIVATE` makes comctl32 send `WM_NOTIFY` (TTN_SHOW / TTN_POP) back to
-    /// this window synchronously while the view is borrowed. That is only safe because the
-    /// wndproc has no `WM_NOTIFY` arm (it falls through to DefWindowProc); do not add one that
-    /// borrows `view`.
+    /// NOTE: this runs inside the message handler with `view` borrowed, so it must only touch
+    /// state and timers; the frame clock repaints the name on the next tick.
     pub(super) fn hide_tip(&mut self) {
         window::kill_timer(self.hwnd, TIMER_TIP);
         window::kill_timer(self.hwnd, TIMER_TIP_HIDE);
         if self.tip_shown {
-            if let Some(t) = self.tip.as_mut() {
-                t.hide();
-            }
             self.tip_shown = false;
             self.tip_hidden_at = Some(Instant::now());
+            self.request_hover_name_redraw();
         }
         self.tip_target = None;
         self.tip_armed = false;
     }
 
-    /// Auto-pop (TIMER_TIP_HIDE): the tip goes away but the target stays, so it does not come
+    /// Auto-pop (TIMER_TIP_HIDE): the name goes away but the target stays, so it does not come
     /// back until the pointer moves onto something else (comctl32 after TTDT_AUTOPOP).
     pub(super) fn autopop_tip(&mut self) {
         if self.tip_shown {
-            if let Some(t) = self.tip.as_mut() {
-                t.hide();
-            }
             self.tip_shown = false;
             self.tip_hidden_at = Some(Instant::now());
+            self.request_hover_name_redraw();
         }
+    }
+
+    /// One content frame: the name is painted on the content surface, so a repaint is needed
+    /// whenever it appears, changes or goes away.
+    fn request_hover_name_redraw(&mut self) {
+        self.content_busy = true;
+        self.frames.request();
     }
 
     /// Pointer moved to client px (`x`, `y`): re-arm the infotip when it settles on something
@@ -81,6 +94,12 @@ impl FenceViewState {
     /// SPI_GETMOUSEHOVERTIME). Moving straight from one tipped thing to the next re-shows
     /// after the short TTDT_RESHOW delay. A tip already shown / auto-popped never re-arms.
     pub(super) fn update_tip_target(&mut self, target: Option<TipTarget>, x: i32, y: i32) {
+        if !self.behavior.hover_name.get() {
+            if self.tip_target.is_some() || self.tip_armed || self.tip_shown {
+                self.hide_tip();
+            }
+            return;
+        }
         if target == self.tip_target {
             if self.tip_armed
                 && tip_hover_moved(
@@ -103,8 +122,8 @@ impl FenceViewState {
 
     pub(super) fn arm_tip_timer(&mut self, x: i32, y: i32) {
         let delay = tip_delay_ms(
-            Tooltip::hover_delay_ms(),
-            Tooltip::reshow_delay_ms(),
+            hover_delay_ms(),
+            reshow_delay_ms(),
             self.tip_hidden_at.map(|t| t.elapsed()),
         );
         window::set_timer(self.hwnd, TIMER_TIP, delay);
@@ -112,8 +131,8 @@ impl FenceViewState {
         self.tip_armed = true;
     }
 
-    /// Infotip text: items get Explorer's name / 类型 / 大小 / 修改日期, a shrunken tab pill its
-    /// full caption, the portal up button "向上".
+    /// Hover text: items get their name only; a shrunken tab pill its full caption; the portal
+    /// up button "向上".
     pub(super) fn tip_text(&self) -> Option<String> {
         match self.tip_target? {
             TipTarget::Up => Some(pecofence_core::i18n::text("向上").to_string()),
@@ -153,58 +172,42 @@ impl FenceViewState {
                 };
                 (!fits).then(|| t.title.clone())
             }
-            TipTarget::Item(i) => {
-                let it = self.items.get(i)?;
-                let mut s = it.name.clone();
-                if let Some(t) = fileinfo::type_name(&it.path, it.is_folder) {
-                    s.push_str(&pecofence_core::i18n::format(
-                        "\n类型: {0}",
-                        std::slice::from_ref(&t),
-                    ));
-                }
-                // Namespace items (Recycle Bin, ...) have neither a size nor a date.
-                if !pecofence_platform::shell::is_namespace_path(&it.path) {
-                    if !it.is_folder {
-                        s.push_str(&pecofence_core::i18n::format(
-                            "\n大小: {0}",
-                            &[fileinfo::format_size_kb(it.size, false).to_string()],
-                        ));
-                    }
-                    s.push_str(&pecofence_core::i18n::format(
-                        "\n修改日期: {0}",
-                        &[fileinfo::format_local_datetime(it.mtime).to_string()],
-                    ));
-                }
-                Some(s)
-            }
+            TipTarget::Item(i) => self.items.get(i).map(|it| it.name.clone()),
+        }
+    }
+
+    /// The name to paint at the bottom of the content area, when a hover name is showing and
+    /// the setting is on. Rolled-up fences have no content area, so nothing is drawn there.
+    pub(super) fn hover_name_text(&self) -> Option<String> {
+        if !self.behavior.hover_name.get() || !self.tip_shown || self.rolled_up {
+            return None;
+        }
+        self.tip_text()
+    }
+
+    /// Height (DIPs) of the dedicated hover-name bar reserved at the bottom of the content
+    /// area while 「悬停显示名称」 is on: the label line plus padding. The items, scrolling and
+    /// scrollbar are laid out above this band, so a name can never be covered by an icon or by
+    /// the fence's bottom edge.
+    pub(super) fn hover_name_bar_dip(&self) -> f32 {
+        if self.behavior.hover_name.get() {
+            hover_name_bar_h(self.chrome.label_line_h())
+        } else {
+            0.0
         }
     }
 
     pub(super) fn show_tip(&mut self) {
-        let Some(text) = self.tip_text() else {
+        if !self.behavior.hover_name.get() || self.tip_shown || self.tip_text().is_none() {
             return;
-        };
-        if self.tip.is_none() {
-            let dark = matches!(self.theme.mode, pecofence_render::ThemeMode::Dark);
-            self.tip = Tooltip::create(self.hwnd, dark)
-                .map_err(|e| tracing::warn!(error = %e, "tooltip window failed"))
-                .ok();
         }
-        let pt = window::cursor_pos();
-        let scale = self.scale();
-        if let Some(t) = self.tip.as_mut() {
-            t.show(
-                &text,
-                pt.x + (12.0 * scale).round() as i32,
-                pt.y + (20.0 * scale).round() as i32,
-            );
-            self.tip_shown = true;
-            self.tip_armed = false;
-            window::set_timer(
-                self.hwnd,
-                TIMER_TIP_HIDE,
-                pecofence_platform::sysparams::message_duration_secs() * 1000,
-            );
-        }
+        self.tip_shown = true;
+        self.tip_armed = false;
+        self.request_hover_name_redraw();
+        window::set_timer(
+            self.hwnd,
+            TIMER_TIP_HIDE,
+            pecofence_platform::sysparams::message_duration_secs() * 1000,
+        );
     }
 }

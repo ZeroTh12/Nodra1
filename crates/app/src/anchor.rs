@@ -22,9 +22,20 @@ const QUICKHIDE_DELAY_MS: u32 = 300;
 pub const TIMER_TEST: usize = 20;
 
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
+/// Anchor-check cadence from start until the icon host is known and the pending "hide desktop
+/// icons" has converged. At logon Explorer needs a few hundred ms, so this stays short.
+const STARTUP_CHECK_MS: u32 = 500;
+/// Anchor-check cadence afterwards. `is_anchored` enumerates every top-level window and asks
+/// each for a visible surface; doing that twice a second forever is measurable main-thread work
+/// on an idle desktop. Real z-order disturbances arrive as events (foreground hook, shell
+/// notices, display change) and re-anchor immediately, so this only has to be the safety net.
+const IDLE_CHECK_MS: u32 = 2000;
+
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
-/// one per TIMER_ANCHOR_CHECK tick (~30 s at the 2 s cadence) before giving up.
-const HIDE_ICONS_MAX_ATTEMPTS: u32 = 15;
+/// one per TIMER_ANCHOR_CHECK tick (500 ms cadence) before giving up. 60 short tries cover the
+/// same ~30 s budget as the old 15 x 2 s scheme, so a slow logon still converges, while each try
+/// now waits at most 100 ms instead of blocking the UI thread for a full second.
+const HIDE_ICONS_MAX_ATTEMPTS: u32 = 60;
 
 thread_local! {
     static ANCHORING: Cell<bool> = const { Cell::new(false) };
@@ -149,6 +160,8 @@ struct DesktopIcons {
     /// A hide was requested (setting on) but has not succeeded yet; retried from ensure_anchored.
     pending: bool,
     pending_attempts: u32,
+    /// The retry budget was spent without success: `housekeeping` tells the user once.
+    gave_up: bool,
     /// The watchdog started this run (one at most); it waits for this process to exit.
     watchdogs: Vec<u32>,
 }
@@ -178,6 +191,7 @@ impl DesktopIcons {
             marker,
             pending: false,
             pending_attempts: 0,
+            gave_up: false,
             watchdogs: Vec::new(),
         }
     }
@@ -222,6 +236,11 @@ pub struct DesktopAnchor {
     anchor_refused: Option<(isize, i32)>,
     /// A topmost-band placement failed during this peek / show desktop (logged once).
     topmost_refused: bool,
+    /// Current `TIMER_ANCHOR_CHECK` cadence in ms ([`STARTUP_CHECK_MS`] or the idle cadence).
+    check_ms: u32,
+    /// The idle cadence for this machine: walking the window list costs a system call per
+    /// window, so an old machine does it less often (`pecofence_core::tier::Tier`).
+    idle_check_ms: u32,
 }
 
 /// The fences' windows as a feedback report describes them.
@@ -255,6 +274,7 @@ impl DesktopAnchor {
         behavior: ShowDesktopBehavior,
         quick_hide_enabled: bool,
         sentinel_class: &WindowClass,
+        idle_check_ms: u32,
     ) -> Result<AnchorCell> {
         let cell: AnchorCell = Rc::new(RefCell::new(None));
         let generation = desktop::detect_generation();
@@ -345,6 +365,8 @@ impl DesktopAnchor {
             on_desktop_front: None,
             anchor_refused: None,
             topmost_refused: false,
+            check_ms: STARTUP_CHECK_MS,
+            idle_check_ms: idle_check_ms.max(IDLE_CHECK_MS),
         };
         // The hook reports only changes of the foreground. With the desktop already in front
         // (a start at sign-in before any window opens) its clicks are followed from now on.
@@ -354,7 +376,13 @@ impl DesktopAnchor {
         }
         anchor
             .sentinel
-            .set_coalescable_timer(TIMER_ANCHOR_CHECK, 2000, 1000);
+            // 500 ms at logon (was 2000 ms): this tick also retries a pending "hide desktop
+            // icons", and a 2 s cadence left the real desktop icons visible for seconds after
+            // sign-in. Once the icon host is resolved and the pending hide has converged, the
+            // cadence relaxes to `IDLE_CHECK_MS` (see `ensure_anchored`): `is_anchored` walks
+            // every top-level window and asks each for a visible surface, which is real main-
+            // thread work to run twice a second forever for a desktop that does not change.
+            .set_coalescable_timer(TIMER_ANCHOR_CHECK, STARTUP_CHECK_MS, 200);
         *cell.borrow_mut() = Some(anchor);
         Ok(cell)
     }
@@ -756,7 +784,7 @@ impl DesktopAnchor {
         }
         // A hide that failed at startup (desktop not ready) is retried on every tick, not only
         // when the z-order is off, so the setting converges with reality without a toggle.
-        if self.icons.pending && self.icons.pending_attempts < HIDE_ICONS_MAX_ATTEMPTS {
+        if self.icons.pending {
             self.icons.pending_attempts += 1;
             if self.hide_desktop_icons() {
                 tracing::info!(
@@ -765,6 +793,15 @@ impl DesktopAnchor {
                 );
                 self.icons.pending = false;
                 self.icons.pending_attempts = 0;
+            } else if self.icons.pending_attempts >= HIDE_ICONS_MAX_ATTEMPTS {
+                // The retry budget is spent: stop asking. `gave_up` stays set so
+                // `hide_desktop_icons_gave_up` reports it and `housekeeping` tells the user once.
+                tracing::warn!(
+                    attempts = self.icons.pending_attempts,
+                    "hiding desktop icons gave up after the retry budget"
+                );
+                self.icons.pending = false;
+                self.icons.gave_up = true;
             }
         }
         let resolved = desktop::resolve_icon_host(self.generation);
@@ -794,6 +831,45 @@ impl DesktopAnchor {
                 }
             }
         }
+        self.relax_check_cadence(resolved);
+    }
+
+    /// Once the desktop generation is resolved and no "hide icons" retry is outstanding, the
+    /// 500 ms startup cadence has done its job: relax the timer to [`IDLE_CHECK_MS`]. The
+    /// check still runs, it just stops walking the window list five times a second forever.
+    /// Any event that disturbs the z-order re-anchors on its own, so nothing depends on the
+    /// tick being fast. A later failure (`reanchor`/restore) puts it back to the fast cadence
+    /// by calling [`Self::use_startup_cadence`].
+    fn relax_check_cadence(&mut self, resolved: Option<desktop::IconHost>) {
+        if self.check_ms == self.idle_check_ms {
+            return;
+        }
+        // Not relaxed while the icon host is unknown or a hide is still being retried: both are
+        // startup transients that need the short cadence to converge quickly.
+        if resolved.is_none() || self.icons.pending || self.generation_unknown() {
+            return;
+        }
+        self.sentinel
+            .set_coalescable_timer(TIMER_ANCHOR_CHECK, self.idle_check_ms, 500);
+        self.check_ms = self.idle_check_ms;
+        tracing::debug!("anchor check relaxed to the idle cadence");
+    }
+
+    /// Sets the idle cadence from this machine's tier. Called once at startup, before the first
+    /// relax: a slower tick means fewer window-list walks per minute for the whole session.
+    /// Back to the short cadence (a hide was requested, or the host changed at runtime).
+    pub fn use_startup_cadence(&mut self) {
+        if self.check_ms == STARTUP_CHECK_MS {
+            return;
+        }
+        self.sentinel
+            .set_coalescable_timer(TIMER_ANCHOR_CHECK, STARTUP_CHECK_MS, 200);
+        self.check_ms = STARTUP_CHECK_MS;
+    }
+
+    /// The icon host is genuinely unknown (Explorer has not published `Progman` yet).
+    fn generation_unknown(&self) -> bool {
+        self.host.is_none() && desktop::shell_window().0.is_null()
     }
 
     fn set_raw_input_sink(&mut self, on: bool) {
@@ -1023,10 +1099,15 @@ impl DesktopAnchor {
         if self.hide_desktop_icons() {
             self.icons.pending = false;
             self.icons.pending_attempts = 0;
+            self.icons.gave_up = false;
             return true;
         }
         self.icons.pending = true;
         self.icons.pending_attempts = 0;
+        self.icons.gave_up = false;
+        // The retries need the short cadence to converge quickly; a relaxed timer would leave
+        // the real icons on screen for up to `IDLE_CHECK_MS` between attempts.
+        self.use_startup_cadence();
         tracing::warn!("hiding desktop icons failed; will retry when the desktop is ready");
         false
     }
@@ -1034,12 +1115,13 @@ impl DesktopAnchor {
     /// True after the retry budget was exhausted without success (caller should stop the
     /// retries and tell the user).
     pub fn hide_desktop_icons_gave_up(&self) -> bool {
-        self.icons.pending && self.icons.pending_attempts >= HIDE_ICONS_MAX_ATTEMPTS
+        self.icons.gave_up
     }
 
     pub fn cancel_pending_hide(&mut self) {
         self.icons.pending = false;
         self.icons.pending_attempts = 0;
+        self.icons.gave_up = false;
     }
 
     /// Starts `pecofence-watchdog.exe` (next to our exe) so a crash still restores the icons.

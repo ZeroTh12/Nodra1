@@ -1,128 +1,126 @@
 //! Theme / accent / backdrop / icon-variant / shadow / tray-glyph helpers and visual refresh.
 
 use super::live_wallpaper::{LIVE_REFRESH, LiveWallpaper};
-use super::wallpaper_refresh::LIVE_MARK;
+use super::wallpaper_refresh::{LIVE_MARK, SCREEN_MARK};
 use super::*;
 
 /// The theme for `mode`, retinted with the user's accent when it could be read (WinUI
-/// AccentFillColorDefault: AccentLight2 on dark, AccentDark1 on light). A custom theme
-/// starts from its own base style and its values win over the accent.
+/// AccentFillColorDefault: AccentLight2 on dark, AccentDark1 on light). A custom theme v2
+/// defines its own colours, so its tokens win over the system accent; the accent still decides
+/// whether the Liquid Glass backdrop recipe or the Fluent one is used.
 pub(super) fn theme_for(
     mode: ThemeMode,
     style: pecofence_core::ThemeStyle,
     custom: Option<&CustomTheme>,
     accent: Option<&systheme::AccentPalette>,
 ) -> Theme {
-    let style = custom.map_or(style, |c| c.base);
+    let style = custom.map_or(style, |c| c.base_style());
     let mut theme = Theme::for_mode(mode);
     if style == pecofence_core::ThemeStyle::LiquidGlass {
         theme = theme.with_liquid_glass();
     }
-    if let Some(p) = accent {
-        theme = theme.with_accent(if mode == ThemeMode::Dark {
+    let system_accent = accent.map(|p| {
+        if mode == ThemeMode::Dark {
             p.light2
         } else {
             p.dark1
-        });
+        }
+    });
+    if let Some(rgb) = system_accent {
+        theme = theme.with_accent(rgb);
     }
     match custom {
-        Some(c) => c.apply(theme),
+        // A custom theme's own tokens decide the look; the system accent it was started from
+        // only reaches the text ink, which the theme derives from its own colours.
+        Some(c) => c.apply(theme, system_accent.unwrap_or([0x60, 0xCD, 0xFF])),
         None => theme,
     }
 }
 
-/// The custom theme the settings name, read from the `themes` folder: None when no theme is
-/// chosen, an error (also written to the log) when the file is missing or invalid. The fences
-/// then keep the built-in style.
+/// The custom theme the settings name: None when no theme is chosen. The four shipped themes
+/// are embedded in the executable (see `BUNDLED_THEMES`); a file of the same name in the
+/// `themes` folder is a user's own theme or edit and wins over the embedded one. A missing or
+/// invalid theme is an error (also written to the log); the fences then keep the built-in
+/// style — a broken theme never blanks them.
 pub(super) fn load_custom_theme(
     state: &AppState,
 ) -> std::result::Result<Option<CustomTheme>, String> {
     let Some(name) = state.config.settings.custom_theme.as_deref() else {
         return Ok(None);
     };
-    let path = state.themes_dir().join(format!("{name}.json"));
-    let result = if name.contains(['/', '\\']) {
-        Err("the name must not contain a path".to_string())
-    } else {
-        std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| CustomTheme::parse(&text))
+    // A name with a path separator would read outside the folder.
+    if name.contains(['/', '\\']) {
+        return Err("主题名不能包含路径分隔符".to_string());
+    }
+    read_theme(name, &state.themes_dir()).map(Some)
+}
+
+/// Resolves theme `name` from `dir` (a user TOML file) or, when no such file is there, from
+/// the embedded themes. Split from `load_custom_theme` so it can be tested without an AppState.
+fn read_theme(name: &str, dir: &Path) -> std::result::Result<CustomTheme, String> {
+    let path = dir.join(format!("{name}.toml"));
+    let (origin, result) = match std::fs::read_to_string(&path) {
+        Ok(text) => (
+            path.display().to_string(),
+            pecofence_render::ThemeV2::parse(&text),
+        ),
+        Err(file_error) => match embedded_theme_text(name) {
+            Some(text) => (
+                format!("内置主题 {name}"),
+                pecofence_render::ThemeV2::parse(text),
+            ),
+            None => (
+                path.display().to_string(),
+                Err(format!("无法读取主题文件：{file_error}")),
+            ),
+        },
     };
     if let Err(error) = &result {
-        tracing::warn!(path = %path.display(), %error, "custom theme not loaded");
+        tracing::warn!(origin = %origin, %error, "custom theme not loaded");
     }
-    let theme = result?;
-    // A misspelt font would fall back without a word, so it is an error like a wrong key.
-    let faces = [&theme.fonts.label_family, &theme.fonts.title_family];
-    let installed = |face: &&String| pecofence_platform::fonts::font_family_exists(face);
-    if let Some(face) = faces.into_iter().flatten().find(|f| !installed(f)) {
-        let error = format!(r#"the font "{face}" is not installed"#);
-        tracing::warn!(path = %path.display(), %error, "custom theme not loaded");
-        return Err(error);
-    }
-    Ok(Some(theme))
+    result
 }
 
-/// The themes a new `themes` folder starts with, named in the interface language, so the
-/// list has something to pick and a file to copy.
-fn example_themes(language: pecofence_core::i18n::Language) -> [(&'static str, &'static str); 10] {
-    [
-        (
-            pecofence_core::i18n::text_in(language, "摩卡拿铁"),
-            include_str!("../../../../ui/themes/catppuccin-mocha.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "东京之夜"),
-            include_str!("../../../../ui/themes/tokyo-night.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "北欧极光"),
-            include_str!("../../../../ui/themes/nord.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "德古拉"),
-            include_str!("../../../../ui/themes/dracula.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "玫瑰松林"),
-            include_str!("../../../../ui/themes/rose-pine.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "常青之森"),
-            include_str!("../../../../ui/themes/everforest.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "月之暗面"),
-            include_str!("../../../../ui/themes/one-dark.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "熔金暖石"),
-            include_str!("../../../../ui/themes/gruvbox.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "神奈冲浪"),
-            include_str!("../../../../ui/themes/kanagawa.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "午夜代码"),
-            include_str!("../../../../ui/themes/github-dark.json"),
-        ),
-    ]
+/// The themes Settings lists: the embedded themes of the executable first, then the user's
+/// `.toml` files in the `themes` folder. Each entry is `(file stem, display name)`.
+///
+/// The stem is the key the settings store and the loader resolve, so it stays stable when an
+/// author renames their theme; `[meta].name` is what the picker shows. A file that cannot be
+/// parsed is still listed, with its stem standing in for the missing name — a broken theme must
+/// be visible so the author can see which file to fix. A user file whose stem matches an
+/// embedded theme replaces that entry (it shadows the embedded theme on load too).
+pub(super) fn custom_theme_names(state: &AppState) -> Vec<(String, String)> {
+    merged_theme_names(&state.themes_dir())
 }
 
-/// Writes the example themes into the `themes` folder that 「打开主题文件夹」 just made.
-pub(super) fn write_example_themes(dir: &Path) {
-    for (name, text) in example_themes(pecofence_core::i18n::language()) {
-        let path = dir.join(format!("{name}.json"));
-        if let Err(e) = std::fs::write(&path, text) {
-            tracing::warn!(path = %path.display(), error = %e, "example theme not written");
+/// The embedded themes plus the user files of `dir` (see `custom_theme_names`).
+fn merged_theme_names(dir: &Path) -> Vec<(String, String)> {
+    let mut themes: Vec<(String, String)> = BUNDLED_THEMES
+        .iter()
+        .map(|(stem, text)| {
+            let display = pecofence_render::ThemeV2::parse(text)
+                .ok()
+                .map(|t| t.meta.name)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| (*stem).to_string());
+            ((*stem).to_string(), display)
+        })
+        .collect();
+    for (stem, display) in folder_theme_names(dir) {
+        if let Some(slot) = themes.iter_mut().find(|(s, _)| *s == stem) {
+            slot.1 = display;
+        } else {
+            themes.push((stem, display));
         }
     }
+    themes.sort_by_key(|(stem, _)| stem.to_lowercase());
+    themes
 }
 
-/// The theme files in the `themes` folder by name, as Settings lists them.
-pub(super) fn custom_theme_names(state: &AppState) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(state.themes_dir())
+/// The user's own `.toml` theme files in `dir`: `(file stem, display name)`. A missing folder
+/// lists nothing.
+fn folder_theme_names(dir: &Path) -> Vec<(String, String)> {
+    let mut themes: Vec<(String, String)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -130,12 +128,89 @@ pub(super) fn custom_theme_names(state: &AppState) -> Vec<String> {
         .filter(|p| {
             p.is_file()
                 && p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                    .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
         })
-        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
+        .filter_map(|p| {
+            let stem = p.file_stem()?.to_string_lossy().into_owned();
+            // Reading the name costs one small file read per theme, once per settings push.
+            let display = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|text| pecofence_render::ThemeV2::parse(&text).ok())
+                .map(|t| t.meta.name)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| stem.clone());
+            Some((stem, display))
+        })
         .collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    names
+    themes.sort_by_key(|(stem, _)| stem.to_lowercase());
+    themes
+}
+
+/// The themes that ship with the application, embedded in the executable: they are always
+/// available to pick and never need a file in the `themes` folder. The stem is the key stored in
+/// `settings.customTheme`.
+const BUNDLED_THEMES: [(&str, &str); 4] = [
+    (
+        "xuanjin-royal",
+        include_str!("../../../../themes/xuanjin-royal.toml"),
+    ),
+    (
+        "liuli-aurora",
+        include_str!("../../../../themes/liuli-aurora.toml"),
+    ),
+    (
+        "moxuan-cinnabar",
+        include_str!("../../../../themes/moxuan-cinnabar.toml"),
+    ),
+    (
+        "shuyin-dawn",
+        include_str!("../../../../themes/shuyin-dawn.toml"),
+    ),
+];
+
+/// Text of the embedded theme named `name`, if there is one.
+fn embedded_theme_text(name: &str) -> Option<&'static str> {
+    BUNDLED_THEMES
+        .iter()
+        .find(|(stem, _)| *stem == name)
+        .map(|(_, text)| *text)
+}
+
+/// Normalises a theme file's text for comparison: an editor may have rewritten a copy with a
+/// BOM, CRLF line endings or trailing whitespace without changing its content.
+fn theme_text_key(text: &str) -> String {
+    text.trim_start_matches('\u{FEFF}')
+        .replace("\r\n", "\n")
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+/// Removes unmodified copies of the embedded themes that earlier versions wrote into `dir`
+/// (the shipped themes now live in the executable alone, not as loose files). A file whose
+/// content differs from the embedded theme — the user's own theme, or an edited copy — is
+/// never touched. Returns how many copies were removed.
+pub(super) fn remove_bundled_theme_copies(dir: &Path) -> usize {
+    let mut removed = 0;
+    for (stem, text) in BUNDLED_THEMES {
+        let path = dir.join(format!("{stem}.toml"));
+        let Ok(existing) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if theme_text_key(&existing) != theme_text_key(text) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed += 1,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "bundled theme copy not removed")
+            }
+        }
+    }
+    removed
 }
 
 pub(super) fn pick_theme_mode(setting: ThemeSetting, args: &Args) -> ThemeMode {
@@ -214,8 +289,30 @@ fn file_stamp(path: &std::path::Path) -> Option<(u64, u64)> {
     Some((meta.file_size(), meta.last_write_time()))
 }
 
+/// How much smaller than the monitor a screen sample is taken. The backdrop is blurred anyway,
+/// and a coarser sample keeps the masking/filling cheap on a machine with several 4K monitors.
+pub(super) const SCREEN_DOWNSCALE: u32 = 8;
+
+/// A sample of what one monitor really displays, taken by the backdrop probe because the
+/// picture `IDesktopWallpaper` reports is not it (a live wallpaper that cannot be captured, a
+/// wallpaper app that paints over Explorer's own).
+#[derive(Clone)]
+pub(super) struct ScreenSample {
+    pub(super) monitor: RECT,
+    pub(super) image: Arc<Image>,
+    /// When it was taken: an old sample is refreshed on the live-wallpaper cadence.
+    pub(super) at: Instant,
+}
+
 /// Everything needed to build one monitor's backdrop. `Send`, so another virtual desktop's
 /// wallpaper can be decoded on a worker thread.
+///
+/// Where its pixels come from is decided by what is set on it, in this order: a capture of the
+/// live wallpaper window when there is one, then a sample of the screen when the picture Windows
+/// reports is demonstrably not what is displayed, and only then that picture. The middle source
+/// exists because the reported picture can be stale (a wallpaper app that paints over it, a
+/// slideshow mid-swap): showing it behind a glass panel over a different desktop was the
+/// "wrong wallpaper" glitch.
 #[derive(Clone)]
 pub(super) struct MonitorRecipe {
     path: Option<PathBuf>,
@@ -232,8 +329,12 @@ pub(super) struct MonitorRecipe {
     decode_divisor: u32,
     /// A capture of the live wallpaper covering this monitor, shown instead of the picture.
     pub(super) live: Option<Arc<Image>>,
+    /// A sample of what this monitor really shows, when the reported picture is not it.
+    screen: Option<Arc<Image>>,
     /// Liquid Glass: the blur that frosts a capture (see `show_live`), at this monitor's DPI.
     frost_blur: Option<f32>,
+    /// The blur this recipe was created with, so `clear_screen` can undo `show_screen`.
+    natural_blur: f32,
 }
 
 impl MonitorRecipe {
@@ -248,6 +349,70 @@ impl MonitorRecipe {
         self.live = Some(capture);
     }
 
+    /// Shows a sample of the screen instead of the picture: the reported picture is not what
+    /// this monitor displays. Treated like a live capture — it is an approximation under the
+    /// fences, so it is frosted rather than pretending to be sharp.
+    pub(super) fn show_screen(&mut self, sample: Arc<Image>) {
+        if let Some(blur) = self.frost_blur {
+            self.tint.blur_sigma_dip = blur;
+        }
+        self.screen = Some(sample);
+    }
+
+    /// Whether this recipe is showing a screen sample rather than the reported picture.
+    pub(super) fn has_screen(&self) -> bool {
+        self.screen.is_some()
+    }
+
+    /// Back to the reported picture: the check found it is what the monitor really shows.
+    pub(super) fn clear_screen(&mut self) {
+        self.screen = None;
+        self.tint.blur_sigma_dip = self.natural_blur;
+    }
+
+    /// The picture Windows reports for this monitor, mapped the way this recipe maps it, then
+    /// averaged into a `cols` x `rows` grid with `holes` (the fences) left out: what a screen
+    /// sample is compared against to decide whether that picture is really displayed.
+    ///
+    /// `None` when there is no readable picture, or when the position makes an honest
+    /// comparison impractical: `Center` and `Tile` place the picture pixel for pixel, so a
+    /// reduced decode would compare a different crop, and `Span` stretches one picture across
+    /// every monitor. Those keep the reported picture — the check must never guess a mismatch.
+    pub(super) fn reported_cells(
+        &self,
+        cols: u32,
+        rows: u32,
+        holes: &[(i32, i32, i32, i32)],
+    ) -> Option<Vec<Option<[f32; 3]>>> {
+        let path = self.path.as_deref()?;
+        if matches!(
+            self.position,
+            WallpaperPosition::Center | WallpaperPosition::Tile | WallpaperPosition::Span
+        ) {
+            return None;
+        }
+        let (w, h) = (self.width as u32, self.height as u32);
+        let decoded = wallpaper::decode_scaled(
+            path,
+            (w / SCREEN_DOWNSCALE).max(1),
+            (h / SCREEN_DOWNSCALE).max(1),
+        )
+        .ok()?;
+        let mapped = pecofence_render::backdrop::map_wallpaper(
+            &Image {
+                width: decoded.width,
+                height: decoded.height,
+                bgra: decoded.bgra,
+            },
+            self.position,
+            w,
+            h,
+            SCREEN_DOWNSCALE,
+            self.background,
+        );
+        Some(mapped.masked_cells(cols, rows, (self.left, self.top), SCREEN_DOWNSCALE, holes))
+    }
+
     pub(super) fn rect(&self) -> RECT {
         RECT {
             left: self.left,
@@ -260,10 +425,12 @@ impl MonitorRecipe {
     /// Decode, map, blur and tint: the expensive part (~360 ms for a 4K picture).
     pub(super) fn build_image(&self) -> Result<Image> {
         let decoded;
-        let (image, position) = match (&self.live, &self.path) {
-            // The capture is this monitor's part of the window already.
-            (Some(live), _) => (&**live, WallpaperPosition::Stretch),
-            (None, Some(p)) => {
+        let (image, position) = match (&self.live, &self.screen, &self.path) {
+            // A capture of the live wallpaper is this monitor's part of the window already.
+            (Some(live), _, _) => (&**live, WallpaperPosition::Stretch),
+            // A screen sample covers the monitor the same way.
+            (None, Some(screen), _) => (&**screen, WallpaperPosition::Stretch),
+            (None, None, Some(p)) => {
                 let (w, h) = (self.width as u32, self.height as u32);
                 let span = &self.span;
                 let (span_w, span_h) = (
@@ -315,7 +482,7 @@ impl MonitorRecipe {
                     (&decoded, self.position)
                 }
             }
-            (None, None) => {
+            (None, None, None) => {
                 decoded = Image::solid(1, 1, self.background);
                 (&decoded, self.position)
             }
@@ -382,11 +549,13 @@ impl MonitorRecipe {
     }
 }
 
-/// One recipe per live monitor of `snapshot`, with the captures of `live` wallpapers.
+/// One recipe per live monitor of `snapshot`, with the captures of `live` wallpapers and the
+/// screen samples of `shown` monitors (see [`ScreenSample`]).
 pub(super) fn monitor_recipes(
     theme: &Theme,
     snapshot: &wallpaper::WallpaperSnapshot,
     live: &[LiveWallpaper],
+    shown: &[ScreenSample],
 ) -> Vec<MonitorRecipe> {
     let position = match snapshot.position {
         wallpaper::Position::Center => WallpaperPosition::Center,
@@ -460,9 +629,11 @@ pub(super) fn monitor_recipes(
             downscale: if theme.liquid_glass { 2 } else { 4 },
             decode_divisor: if theme.liquid_glass { 1 } else { 2 },
             live: None,
+            screen: None,
             frost_blur: theme.liquid_glass.then_some(
                 pecofence_render::backdrop::MicaTint::ACRYLIC_DARK.blur_sigma_dip * scale,
             ),
+            natural_blur: tint.blur_sigma_dip,
         };
         if let Some(image) = live
             .iter()
@@ -471,20 +642,35 @@ pub(super) fn monitor_recipes(
         {
             recipe.show_live(image);
         }
+        // A capture wins over a sample: the live window is the real thing, the sample is what
+        // could be scraped off the screen around the fences. Keeping both means a monitor that
+        // has a known-good sample already shows the right wallpaper while its first capture is
+        // still pending.
+        if let Some(sample) = shown.iter().find(|s| s.monitor == m.rect) {
+            recipe.show_screen(sample.image.clone());
+        }
         out.push(recipe);
     }
     out
 }
 
-/// `snapshot`'s signature, plus the monitors whose backdrop shows a live wallpaper's capture.
+/// `snapshot`'s signature, plus the monitors whose backdrop does not come from the picture it
+/// names: a live wallpaper's capture, or a sample of the screen (see [`ScreenSample`]).
 pub(super) fn backdrop_signature(
     snapshot: &wallpaper::WallpaperSnapshot,
     live: &[LiveWallpaper],
+    shown: &[ScreenSample],
 ) -> String {
     let mut signature = snapshot.signature();
     for m in live.iter().filter(|l| l.image.is_some()).map(|l| l.monitor) {
         signature.push_str(&format!(
             "{LIVE_MARK}{},{},{},{}",
+            m.left, m.top, m.right, m.bottom
+        ));
+    }
+    for m in shown.iter().map(|s| s.monitor) {
+        signature.push_str(&format!(
+            "{SCREEN_MARK}{},{},{},{}",
             m.left, m.top, m.right, m.bottom
         ));
     }
@@ -502,10 +688,11 @@ fn build_backdrops(
     theme: &Theme,
     snapshot: &wallpaper::WallpaperSnapshot,
     live: &[LiveWallpaper],
+    shown: &[ScreenSample],
 ) -> Result<Vec<MonitorBackdrop>> {
     let started = std::time::Instant::now();
     let mut out = Vec::new();
-    for recipe in monitor_recipes(theme, snapshot, live) {
+    for recipe in monitor_recipes(theme, snapshot, live, shown) {
         let image = recipe.build_image()?;
         out.push(recipe.finish(image, theme.liquid_glass));
     }
@@ -527,13 +714,14 @@ fn build_snapshot_backdrops(
     theme: &Theme,
     snapshot: &wallpaper::WallpaperSnapshot,
     live: &[LiveWallpaper],
+    shown: &[ScreenSample],
     signature: &str,
 ) -> Result<Rc<BackdropSets>> {
     if pecofence_core::brand::var_os("PECOFENCE_SOLID").is_some() {
         return Ok(Rc::new(BackdropSets::default()));
     }
-    let backdrops = build_backdrops(theme, snapshot, live)?;
-    if signature != backdrop_signature(snapshot, live) {
+    let backdrops = build_backdrops(theme, snapshot, live, shown)?;
+    if signature != backdrop_signature(snapshot, live, shown) {
         // Explorer finished replacing the image while WIC read it. Do not cache that read
         // under the old metadata, or a later desktop round trip could resurrect it.
         return Err(pending());
@@ -595,11 +783,44 @@ impl StartupBackdrops {
                     let _ = stage_tx.send(());
                     let snapshot = snapshot?;
                     let signature = snapshot.signature();
-                    let recipes = if pecofence_core::brand::var_os("PECOFENCE_SOLID").is_some() {
+                    let mut recipes = if pecofence_core::brand::var_os("PECOFENCE_SOLID").is_some()
+                    {
                         Vec::new()
                     } else {
-                        monitor_recipes(&theme, &snapshot, &[])
+                        monitor_recipes(&theme, &snapshot, &[], &[])
                     };
+                    // The picture Explorer reports is the wallpaper the user set, which a
+                    // player painting over the desktop leaves behind: it is used here only
+                    // where the screen still shows it. Doing it before the decode also means a
+                    // stale report is never decoded at full size for the first frame.
+                    //
+                    // Reading the screen costs one full read-back (22 ms for 2560 x 1600, and
+                    // several times that on an old machine): the largest cost between process
+                    // start and the first fence, which is the whole reason startup is timed. So
+                    // it happens only while a window that paints the desktop is actually there —
+                    // the only situation in which the reported file can be out of date. A static
+                    // wallpaper draws that file straight away, and the periodic check still
+                    // compares it against the screen for the rare player that has no window.
+                    //
+                    // No fence exists yet, so the only thing that can hide the wallpaper now is
+                    // a window of another program; its area is left out of the comparison and
+                    // filled in from around it.
+                    if wallpaper_override.is_none()
+                        && super::live_wallpaper::a_player_paints_the_desktop()
+                    {
+                        let holes = super::live_wallpaper::foreground_holes();
+                        for recipe in &mut recipes {
+                            if let (Some(false), Some(sample)) =
+                                super::live_wallpaper::shown_state(recipe, &holes)
+                            {
+                                tracing::info!(
+                                    monitor = ?recipe.rect(),
+                                    "the reported picture is not on screen; the first backdrop comes from the screen itself"
+                                );
+                                recipe.show_screen(sample);
+                            }
+                        }
+                    }
                     let images = recipes
                         .iter()
                         .map(MonitorRecipe::build_image)
@@ -765,10 +986,11 @@ pub(super) fn build_backdrop_sets(
     theme: &Theme,
     wallpaper_override: Option<&str>,
     live: &[LiveWallpaper],
+    shown: &[ScreenSample],
 ) -> Result<(Rc<BackdropSets>, String)> {
     let snapshot = wallpaper_snapshot(wallpaper_override)?;
-    let signature = backdrop_signature(&snapshot, live);
-    let backdrops = build_snapshot_backdrops(theme, &snapshot, live, &signature)?;
+    let signature = backdrop_signature(&snapshot, live, shown);
+    let backdrops = build_snapshot_backdrops(theme, &snapshot, live, shown, &signature)?;
     Ok((backdrops, signature))
 }
 
@@ -887,7 +1109,12 @@ pub(super) fn tray_icon_image(size: i32, _accent: [u8; 3], _dark: bool) -> Vec<u
     const MARK: &[u8; SRC * SRC * 4] = include_bytes!("../../assets/nodra-64.bgra");
     let dst = size.clamp(8, SRC as i32) as usize;
     let mut plate = [0u8; SRC * SRC * 4];
-    for (px, src) in plate.chunks_exact_mut(4).zip(MARK.chunks_exact(4)) {
+    for (px, src) in plate
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(MARK.as_chunks::<4>().0.iter())
+    {
         let a = src[3] as u32;
         for c in 0..3 {
             px[c] = ((src[c] as u32 * a + 127) / 255) as u8;
@@ -977,7 +1204,7 @@ impl App {
             {
                 continue;
             }
-            let recipes = monitor_recipes(&theme, &candidate, &[]);
+            let recipes = monitor_recipes(&theme, &candidate, &[], &[]);
             let bytes = recipes.iter().map(MonitorRecipe::estimated_bytes).sum();
             if recipes.is_empty() || !self.wallpaper_cache.has_room(bytes) {
                 tracing::debug!(bytes, "no room to prepare another desktop's wallpaper");
@@ -1126,6 +1353,62 @@ impl App {
         self.follow_snapshot(&snapshot, reason);
     }
 
+    /// `TIMER_WALLPAPER_POLL`: the 5 s safety net for changes that raise no notification
+    /// (a slideshow rewriting its picture in place, a wallpaper app).
+    ///
+    /// Explorer is asked on a worker: `IDesktopWallpaper` is a cross-process call, and this
+    /// poll lands every five seconds — if Explorer is busy (a large copy, a slideshow swap, a
+    /// wallpaper app importing a picture) that call would stall the UI thread right then. The
+    /// UI thread only hears about it (`WM_APP_WALLPAPER`) when the fingerprint really changed.
+    /// A live wallpaper's capture is refreshed on this cadence and needs the snapshot every
+    /// tick, so that case keeps reading synchronously.
+    pub(super) fn poll_wallpaper(&mut self) {
+        // The backdrop probe has its own cadence (`verify_due`): ticking it here is what makes a
+        // wallpaper that changes without any notification — a player that paints over Explorer,
+        // a stale registry entry — get noticed at all. It returns at once when nothing is due.
+        self.probe_backdrops(LIVE_REFRESH);
+        // A live wallpaper can start with no wallpaper notification behind it (a player window
+        // simply appears over the desktop), and its capture is refreshed on this cadence: that
+        // case needs the snapshot every tick, so it keeps reading here. `windows()` is a plain
+        // top-level-window enumeration (~40 us), no shell round trip.
+        if !self.live.is_empty() || !pecofence_platform::live_wallpaper::windows().is_empty() {
+            self.check_wallpaper("poll");
+            return;
+        }
+        let ordering = std::sync::atomic::Ordering::AcqRel;
+        if self.wallpaper_polling.swap(true, ordering) {
+            // The previous poll still waits for Explorer; a skipped tick is harmless.
+            return;
+        }
+        let expected = self.wallpaper_sig.clone();
+        let control = self.control.hwnd().0 as isize;
+        let pending = self.wallpaper_polling.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-wallpaper-poll".into())
+            .spawn(move || {
+                let changed = pecofence_platform::com::MtaGuard::init()
+                    .ok()
+                    .and_then(|_com| wallpaper::signature())
+                    .is_some_and(|current| Some(current) != expected);
+                // A store cannot use AcqRel (it would panic in `atomic_store`); `swap` above can.
+                pending.store(false, std::sync::atomic::Ordering::Release);
+                if changed {
+                    window::post_message(
+                        HWND(control as *mut core::ffi::c_void),
+                        WM_APP_WALLPAPER,
+                        0,
+                        0,
+                    );
+                }
+            });
+        if spawned.is_err() {
+            // No worker: read on this thread, as before.
+            self.wallpaper_polling
+                .store(false, std::sync::atomic::Ordering::Release);
+            self.check_wallpaper("poll");
+        }
+    }
+
     /// What a check does once the wallpaper has been read (also run on the startup snapshot,
     /// whose read happened on a worker).
     pub(super) fn follow_snapshot(
@@ -1134,14 +1417,33 @@ impl App {
         reason: &str,
     ) {
         self.detect_live_wallpapers(snapshot);
+        self.drop_stale_samples(snapshot);
         self.show_wallpaper(snapshot, reason);
-        self.capture_live_wallpapers(LIVE_REFRESH);
+        self.probe_backdrops(LIVE_REFRESH);
+    }
+
+    /// A new wallpaper makes every screen sample wrong at once: they were taken of the previous
+    /// picture, so keeping one would show the old wallpaper until the next check.
+    fn drop_stale_samples(&mut self, snapshot: &wallpaper::WallpaperSnapshot) {
+        let signature = snapshot.signature();
+        if self.shown_snapshot.as_deref() == Some(signature.as_str()) {
+            return;
+        }
+        if !self.shown.is_empty() {
+            tracing::info!(
+                dropped = self.shown.len(),
+                "wallpaper changed; screen samples dropped"
+            );
+        }
+        self.shown.clear();
+        self.shown_at = None;
+        self.shown_snapshot = Some(signature);
     }
 
     /// Wallpaper-only refresh: reuse a recent desktop's pixels and preserve icon/geometry
     /// caches. Failed reads must not advance the signature, so the next check can retry.
     fn show_wallpaper(&mut self, snapshot: &wallpaper::WallpaperSnapshot, reason: &str) {
-        let signature = backdrop_signature(snapshot, &self.live);
+        let signature = backdrop_signature(snapshot, &self.live, &self.shown);
         if self.wallpaper_sig.as_ref() == Some(&signature) {
             return;
         }
@@ -1161,6 +1463,7 @@ impl App {
                 &self.ctx.theme.borrow(),
                 snapshot,
                 &self.live,
+                &self.shown,
                 &signature,
             ) {
                 Ok(backdrops) => {
@@ -1211,36 +1514,17 @@ impl App {
     }
 
     /// Icon labels follow the desktop's icon-title font (`SPI_GETICONTITLELOGFONT` times the
-    /// Accessibility text-size factor, both re-read on WM_SETTINGCHANGE) unless the custom
-    /// theme names its own, and titles the theme's title font. When a font changed, every
-    /// fence refits its labels and re-lays out its grid, then settles its auto height.
+    /// Accessibility text-size factor, both re-read on WM_SETTINGCHANGE); titles follow the
+    /// chrome's own title font. A theme file no longer names fonts: the v2 format is colours,
+    /// material and motion only, so the system stays the single source of type.
     pub(super) fn apply_fonts(&mut self) {
-        let fonts = self
-            .custom_theme
-            .as_ref()
-            .map(|c| c.fonts.clone())
-            .unwrap_or_default();
-        let titles = self
-            .ctx
-            .chrome
-            .set_title_font(fonts.title_family.as_deref(), fonts.title_weight)
-            .unwrap_or(false);
+        let titles = self.ctx.chrome.set_title_font(None, None).unwrap_or(false);
         let system = sysparams::icon_title_font();
         let text_scale = sysparams::text_scale_percent() as f32 / 100.0;
-        let family = fonts
-            .label_family
-            .clone()
-            .or_else(|| system.as_ref().map(|f| f.family.clone()));
+        let family = system.as_ref().map(|f| f.family.clone());
         let labels = family.as_ref().is_some_and(|family| {
-            let size = fonts
-                .label_size
-                .map(|s| s * text_scale)
-                .or(system.as_ref().map(|f| f.size_dip))
-                .unwrap_or(12.0 * text_scale);
-            let weight = fonts
-                .label_weight
-                .or(system.as_ref().map(|f| f.weight))
-                .unwrap_or(400);
+            let size = system.as_ref().map(|f| f.size_dip).unwrap_or(12.0) * text_scale;
+            let weight = system.as_ref().map(|f| f.weight).unwrap_or(400);
             self.ctx
                 .chrome
                 .set_icon_title_font(family, size, pecofence_render::FontWeight(weight))
@@ -1249,7 +1533,7 @@ impl App {
         if !titles && !labels {
             return;
         }
-        tracing::info!(label = ?family, title = ?fonts.title_family, "fonts changed");
+        tracing::info!(label = ?family, "fonts changed");
         let ids: Vec<FenceId> = self.fences.keys().copied().collect();
         for id in ids {
             if let Some(w) = self.fences.get(&id) {
@@ -1315,9 +1599,16 @@ impl App {
         let loaded = load_custom_theme(&self.state);
         self.custom_theme_error = loaded.as_ref().err().cloned();
         let custom = loaded.ok().flatten();
+        // A custom theme states its own `scheme` (`dark` or `light`): its tokens are authored
+        // for that scheme, so following the Windows mode would render a dark theme on a light
+        // system with mismatched ink. `--light` / `--dark` still force a mode for testing.
+        let custom_mode = self
+            .theme_override
+            .or_else(|| custom.as_ref().map(|c| c.mode()));
+        let mode = custom_mode.unwrap_or(mode);
         let style = custom
             .as_ref()
-            .map_or(self.state.config.settings.theme_style, |c| c.base);
+            .map_or(self.state.config.settings.theme_style, |c| c.base_style());
         let style_changed = self.ctx.theme.borrow().liquid_glass
             != (style == pecofence_core::ThemeStyle::LiquidGlass)
             || custom != self.custom_theme;
@@ -1341,7 +1632,12 @@ impl App {
                 TIMER_WALLPAPER_PREWARM,
                 WALLPAPER_PREWARM_DELAY_MS,
             );
-            match build_backdrop_sets(&theme, self.wallpaper_override.as_deref(), &self.live) {
+            match build_backdrop_sets(
+                &theme,
+                self.wallpaper_override.as_deref(),
+                &self.live,
+                &self.shown,
+            ) {
                 Ok((backdrops, signature)) => {
                     self.wallpaper_cache
                         .insert(signature.clone(), backdrops.clone());
@@ -1382,6 +1678,11 @@ impl App {
         for w in self.fences.values() {
             w.set_theme(theme, backdrops.clone(), shadow);
         }
+        // The theme's micro-animation budget reaches the fences through the shared `Motion`:
+        // both it and the system's reduced-motion switch decide whether anything breathes.
+        self.ctx
+            .motion
+            .set_theme(self.custom_theme.as_ref().map(|c| c.motion));
         // Leaving Liquid Glass stops the draws that would otherwise release old textures.
         self.ctx.bitmaps.borrow_mut().prune_wallpapers();
         if style_changed {
@@ -1402,6 +1703,129 @@ impl App {
                 w.drop_icons();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bundled_theme_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nodra-theme-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_bundled_themes_are_valid_v2_files() {
+        // The four files embedded in the executable are always available to pick; a broken one
+        // would show an error as soon as it is selected.
+        for (stem, text) in BUNDLED_THEMES {
+            let parsed = pecofence_render::ThemeV2::parse(text)
+                .unwrap_or_else(|e| panic!("bundled theme {stem} does not parse: {e}"));
+            assert_eq!(parsed.meta.id, stem);
+        }
+    }
+
+    #[test]
+    fn embedded_themes_load_without_a_folder_and_user_files_shadow_them() {
+        let dir = temp_dir("load");
+        for (stem, text) in BUNDLED_THEMES {
+            let theme = read_theme(stem, &dir).unwrap_or_else(|e| panic!("{stem}: {e}"));
+            assert_eq!(theme.meta.id, stem);
+            assert!(theme.meta.name == pecofence_render::ThemeV2::parse(text).unwrap().meta.name);
+        }
+        // A user theme in the folder loads by its file stem, and a user file named like an
+        // embedded theme takes precedence over it.
+        let custom =
+            "[meta]\nversion = 2\nid = \"mine\"\nname = \"Mine\"\n[colors]\naccent = \"#123456\"\n"
+                .to_string();
+        std::fs::write(dir.join("my-theme.toml"), &custom).unwrap();
+        let mine = read_theme("my-theme", &dir).unwrap();
+        assert_eq!(mine.meta.name, "Mine");
+        assert_eq!(
+            mine.colors.accent,
+            pecofence_render::ThemeV2::parse_color("#123456").unwrap()
+        );
+        std::fs::write(dir.join("xuanjin-royal.toml"), &custom).unwrap();
+        let shadowed = read_theme("xuanjin-royal", &dir).unwrap();
+        assert_eq!(shadowed.meta.name, "Mine");
+        // A missing theme still reports that it cannot be read.
+        assert!(read_theme("does-not-exist", &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_list_merges_embedded_themes_with_user_files() {
+        let dir = temp_dir("list");
+        // No folder at all: the four embedded themes are listed.
+        let none = dir.join("missing");
+        let names = merged_theme_names(&none);
+        assert_eq!(names.len(), BUNDLED_THEMES.len());
+        for (stem, _) in BUNDLED_THEMES {
+            assert!(names.iter().any(|(s, _)| s == stem), "missing {stem}");
+        }
+        // A user theme joins the list; a user file named like an embedded one replaces its
+        // display name instead of adding a duplicate.
+        let custom = "[meta]\nversion = 2\nid = \"mine\"\nname = \"Mine\"\n";
+        std::fs::write(dir.join("my-theme.toml"), custom).unwrap();
+        std::fs::write(
+            dir.join("liuli-aurora.toml"),
+            "[meta]\nversion = 2\nid = \"liuli-aurora\"\nname = \"My Aurora\"\n",
+        )
+        .unwrap();
+        let names = merged_theme_names(&dir);
+        assert_eq!(names.len(), BUNDLED_THEMES.len() + 1);
+        assert!(names.iter().any(|(s, n)| s == "my-theme" && n == "Mine"));
+        assert!(names.iter().filter(|(s, _)| s == "liuli-aurora").count() == 1);
+        assert!(
+            names
+                .iter()
+                .any(|(s, n)| s == "liuli-aurora" && n == "My Aurora")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_bundled_copies_are_removed_and_edited_ones_kept() {
+        let dir = temp_dir("stale");
+        // Every embedded theme written as a loose file (as earlier versions did): all removed.
+        for (stem, text) in BUNDLED_THEMES {
+            std::fs::write(dir.join(format!("{stem}.toml")), text).unwrap();
+        }
+        assert_eq!(remove_bundled_theme_copies(&dir), BUNDLED_THEMES.len());
+        for (stem, _) in BUNDLED_THEMES {
+            assert!(!dir.join(format!("{stem}.toml")).exists());
+        }
+        // A copy that differs from the embedded theme is a user's edit and must stay; a copy
+        // whose only difference is line endings / BOM / trailing whitespace is still removed.
+        std::fs::write(dir.join("xuanjin-royal.toml"), "# mine\n").unwrap();
+        let (stem, text) = BUNDLED_THEMES[1];
+        std::fs::write(
+            dir.join(format!("{stem}.toml")),
+            format!("\u{FEFF}{}", text.replace('\n', "\r\n")),
+        )
+        .unwrap();
+        let user = dir.join("my-theme.toml");
+        std::fs::write(&user, "[meta]\nversion = 2\nid = \"mine\"\n").unwrap();
+        assert_eq!(remove_bundled_theme_copies(&dir), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("xuanjin-royal.toml")).unwrap(),
+            "# mine\n"
+        );
+        assert!(!dir.join(format!("{stem}.toml")).exists());
+        assert!(user.exists());
+        // Running again with no stale copies changes nothing.
+        assert_eq!(remove_bundled_theme_copies(&dir), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1499,29 +1923,6 @@ mod tray_icon_tests {
         for size in [16, 20, 24, 32, 48, 64] {
             let px = tray_icon_image(size, [0, 0, 0], true);
             std::fs::write(format!("../../.cache/tray-{size}.bgra"), px).unwrap();
-        }
-    }
-}
-
-#[cfg(test)]
-mod example_theme_tests {
-    use super::{CustomTheme, example_themes};
-
-    /// Every example loads, names no font (a missing font would refuse the theme) and gets a
-    /// file name of its own in every language.
-    #[test]
-    fn example_themes_load_with_distinct_names() {
-        for &language in pecofence_core::i18n::SUPPORTED {
-            let themes = example_themes(language);
-            for (name, text) in themes {
-                let theme = CustomTheme::parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-                assert_eq!(theme.fonts, Default::default(), "{name}");
-                assert!(!name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
-            }
-            let mut names: Vec<_> = themes.iter().map(|(n, _)| *n).collect();
-            names.sort();
-            names.dedup();
-            assert_eq!(names.len(), 10, "{language:?}");
         }
     }
 }

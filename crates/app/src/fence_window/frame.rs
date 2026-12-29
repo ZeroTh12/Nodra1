@@ -70,9 +70,33 @@ impl FenceViewState {
             }
             more |= self.content_busy;
         }
+        let mut drew_chrome = false;
         if self.chrome_busy && draw_chrome {
             let _ = self.draw_chrome_panel();
+            drew_chrome = true;
             more |= self.chrome_busy;
+        }
+        // The ambient animation is the only frame this app draws with the pointer still. It
+        // used to be requested at the end of `draw_chrome_panel`, which only ran when something
+        // else had already asked for a frame — so a custom theme's breath and drift drew one
+        // frame and then stopped. The frame tick now drives it: while the theme animates and the
+        // fence is visible and expanded, one pacing interval after each ambient draw a one-shot
+        // timer asks for the next frame (12 Hz, or 6 Hz on a low-end machine), so the frame clock
+        // stays disarmed in between and the loop runs until the fence hides or rolls up.
+        if draw_chrome && !self.chrome_busy && !drew_chrome {
+            let ambient_ok = !self.rolled_up
+                && self.theme.motion.animates()
+                && self.motion.enabled()
+                && desktop::is_visible(self.hwnd);
+            if ambient_ok {
+                if self.ambient.wants_frame(now) {
+                    let _ = self.draw_chrome_panel();
+                }
+                let interval = self.ambient.frame_interval().as_millis().max(1) as u32;
+                window::set_timer(self.hwnd, TIMER_AMBIENT, interval);
+            } else {
+                window::kill_timer(self.hwnd, TIMER_AMBIENT);
+            }
         }
         // 贴边隐藏逐帧推进：Hidden（60Hz 轮询感应区）、Hiding / Showing（SetWindowPos 缓动）。
         more |= self.edge_hide.tick(self.hwnd, now);

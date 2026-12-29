@@ -338,7 +338,12 @@ impl App {
             "themeMode": if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" },
             // The style the fences show, which a custom theme's base decides.
             "styleInUse": if self.ctx.theme.borrow().liquid_glass { "liquidGlass" } else { "fluent" },
-            "customThemes": custom_theme_names(&self.state),
+            // `[stem, displayName]` pairs: the stem is the settings value and the loader's key,
+            // the display name is the theme's own `[meta].name` for the picker.
+            "customThemes": custom_theme_names(&self.state)
+                .into_iter()
+                .map(|(stem, display)| serde_json::json!([stem, display]))
+                .collect::<Vec<_>>(),
             "customThemeError": self.custom_theme_error,
             "accent": accent,
             "update": self.update_json(),
@@ -440,7 +445,13 @@ impl App {
         };
         match v.get("type").and_then(|t| t.as_str()) {
             Some("ready") => {
-                tracing::info!("settings: page ready");
+                tracing::info!(
+                    boot_ms = v.get("bootMs").and_then(|b| b.as_f64()).unwrap_or(0.0),
+                    "settings: page ready"
+                );
+                if let Some(marks) = v.get("bootMarks") {
+                    tracing::debug!(?marks, "settings: page boot marks");
+                }
                 if let Some(h) = self.settings.as_mut() {
                     h.ready = true;
                 }
@@ -522,17 +533,14 @@ impl App {
                 }
                 Some("openThemesFolder") => {
                     let dir = self.state.themes_dir();
-                    if !dir.exists() {
-                        match std::fs::create_dir_all(&dir) {
-                            Ok(()) => write_example_themes(&dir),
-                            Err(e) => {
-                                tracing::warn!(dir = %dir.display(), error = %e, "themes folder not made")
-                            }
-                        }
+                    // The shipped themes are embedded in the executable, so the folder holds
+                    // only the user's own themes. Unmodified copies an earlier version wrote
+                    // there are cleaned up; edited copies and user files stay.
+                    let _ = std::fs::create_dir_all(&dir);
+                    if super::visuals::remove_bundled_theme_copies(&dir) > 0 {
+                        self.push_settings_state();
                     }
                     self.sync_theme_watcher();
-                    // The examples were written before the watcher started: list them now.
-                    self.push_settings_state();
                     // The Store package's copy of %APPDATA%, where Explorer can find it.
                     let _ = std::process::Command::new("explorer.exe")
                         .arg(crate::state::canonical_path(dir))
@@ -642,6 +650,10 @@ impl App {
                 Some("rateInStore") => self.open_store_rating(),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
+                    let _ = shell::shell_execute(std::path::Path::new(url), None, None);
+                }
+                Some("openManual") => {
+                    let url = pecofence_core::brand::MANUAL_URL;
                     let _ = shell::shell_execute(std::path::Path::new(url), None, None);
                 }
                 _ => {}
@@ -804,6 +816,7 @@ impl App {
         self.ctx.behavior.title_align.set(new.title_align);
         self.ctx.behavior.tab_bar.set(new.tab_bar);
         self.ctx.behavior.label_color.set(new.label_color);
+        self.ctx.behavior.hover_name.set(new.hover_name);
         self.ctx
             .behavior
             .hide_inactive_scrollbar
@@ -820,6 +833,12 @@ impl App {
             .behavior
             .edge_hide_enabled
             .set(new.roll_up.edge_hide);
+        if !new.roll_up.edge_hide && old.roll_up.edge_hide {
+            // Switching the setting off must also bring back a fence already off-screen.
+            for w in self.fences.values() {
+                w.reset_edge_hide();
+            }
+        }
         self.ctx
             .behavior
             .selection_clear_on_leave
@@ -834,6 +853,18 @@ impl App {
         if chrome_changed {
             for w in self.fences.values() {
                 w.redraw();
+            }
+        }
+        if new.hover_name != old.hover_name {
+            // A name already on screen goes away at once; switching it on applies on the next
+            // hover (the pointer has not moved, so nothing is armed). The bottom bar changes
+            // the scrollable band, so repaint and let auto-height fences follow.
+            let hosts: Vec<FenceId> = self.fences.keys().copied().collect();
+            for host in hosts {
+                if let Some(w) = self.fences.get(&host) {
+                    w.refresh_hover_name();
+                }
+                self.apply_auto_height(host);
             }
         }
         if new.tab_bar != old.tab_bar {

@@ -132,6 +132,48 @@ pub struct Motion {
     raw: comp::Compositor,
     enabled: Cell<bool>,
     easings: RefCell<Vec<(Curve, comp::CompositionEasingFunction)>>,
+    /// The active custom theme's micro-animation budget. `None` for a built-in style, and for
+    /// a theme with `[motion].enabled = false` — either way the fences draw still.
+    theme: RefCell<Option<crate::custom_theme::Motion>>,
+}
+
+impl Motion {
+    /// The custom theme whose `[motion]` section governs the ambient animation (None clears it).
+    ///
+    /// The two switches are *both* honoured: this one, and the system's reduced-motion
+    /// preference that `set_enabled` already tracks. Any of them off means fully static, which
+    /// is what the specification requires and what a user who asked Windows for less motion
+    /// expects from every application.
+    pub fn set_theme(&self, theme: Option<crate::custom_theme::Motion>) {
+        *self.theme.borrow_mut() = theme;
+    }
+
+    /// Whether an ambient (non-interaction) animation from the theme may run right now.
+    pub fn theme_animation(&self) -> Option<ThemeAnimation> {
+        let theme = self.theme.borrow();
+        let motion = theme.as_ref()?;
+        // `enabled()` is the system preference, already folded in by `set_enabled`.
+        let system_reduced = !self.enabled.get();
+        if !motion.is_active(system_reduced) {
+            return None;
+        }
+        Some(ThemeAnimation {
+            breath_ms: motion.breath(false),
+            drift_s: motion.drift(false),
+            max_alpha: motion.max_alpha,
+        })
+    }
+}
+
+/// The ambient animation parameters that survive both switches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeAnimation {
+    /// The breathing period in ms, when the theme asked for one.
+    pub breath_ms: Option<u32>,
+    /// The background drift period in seconds, when the theme asked for one.
+    pub drift_s: Option<f32>,
+    /// The opacity peak every ambient animation is capped to.
+    pub max_alpha: f32,
 }
 
 fn timespan(d: Duration) -> TimeSpan {
@@ -149,6 +191,7 @@ impl Motion {
             raw: stack.compositor.as_raw().cast::<comp::Compositor>()?,
             enabled: Cell::new(true),
             easings: RefCell::new(Vec::new()),
+            theme: RefCell::new(None),
         })
     }
 

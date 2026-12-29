@@ -7,71 +7,88 @@ use windows_core::{Error, PCWSTR, PWSTR, Result};
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 
-#[derive(Debug, Default, PartialEq)]
-struct StartupActions {
-    register_current: bool,
-    remove_current: bool,
-    remove_legacy: bool,
-}
-
-/// `current_is_this_exe`: `None` when nothing is registered, `Some(true)` when the entry
-/// already launches this executable, `Some(false)` when it launches another copy (an older
-/// release in a different folder, or a deleted one).
-fn startup_actions(
-    wanted: bool,
-    development: bool,
-    current_is_this_exe: Option<bool>,
-    legacy: bool,
-) -> StartupActions {
-    if development {
-        return StartupActions::default();
-    }
-    StartupActions {
-        register_current: wanted && current_is_this_exe != Some(true),
-        remove_current: !wanted && current_is_this_exe.is_some(),
-        remove_legacy: legacy,
-    }
-}
-
 /// The release that is running owns login startup: an entry pointing at another copy (an
 /// older version left in Downloads, a moved folder) is re-pointed here, so upgrading by
 /// unzipping a new build and launching it is enough. Also adopts the previous product
 /// name's entry and removes it only after the new one is written.
+///
+/// Startup goes through Task Scheduler's logon trigger when that works: Windows serialises
+/// `Run` entries behind sign-in, which cost this app ~10 s of the user's desktop being wrong
+/// (`after_explorer_s=9.9` in a measured session). The `Run` entry is then removed — leaving
+/// both would start two copies that race for the single-instance mutex. Only when task
+/// registration is refused (group policy) does the `Run` entry stay as the fallback.
 pub fn reconcile_product(wanted: bool, development: bool) -> Result<()> {
     use pecofence_core::brand::{LEGACY_AUTOSTART, NAME};
     if crate::process::is_packaged() {
         return Ok(());
     }
-    let current = registered_path(NAME);
-    let actions = startup_actions(
-        wanted,
-        development,
-        current
+    if development {
+        return Ok(());
+    }
+    if !wanted {
+        // Turning autostart off must clear every channel, or a task left behind keeps
+        // starting the app against the user's wish.
+        let _ = crate::startup_task::uninstall();
+        if registered_path(NAME).is_some() {
+            set_enabled(NAME, false, false)?;
+        }
+        if registered_path(LEGACY_AUTOSTART).is_some() {
+            set_enabled(LEGACY_AUTOSTART, false, false)?;
+        }
+        return Ok(());
+    }
+    let portable = std::env::args().any(|a| a == "--portable");
+    let exe = exe_path();
+    // A task that points at another copy (a moved folder, an older release) is replaced: the
+    // running release owns login startup. `/Create /F` overwrites, so one call covers both
+    // "create" and "re-point".
+    let task_ok = crate::startup_task::install(std::path::Path::new(&exe), portable);
+    if task_ok {
+        // One startup channel only: two entries race at logon and the loser must not open
+        // Settings over the winner.
+        if registered_path(NAME).is_some() {
+            set_enabled(NAME, false, false)?;
+        }
+    } else {
+        // Degraded: the task could not be registered, so keep the Run entry working.
+        let current_ok = registered_path(NAME)
             .as_deref()
-            .map(|path| same_executable(path, &exe_path())),
-        registered_path(LEGACY_AUTOSTART).is_some(),
-    );
-    if actions.register_current {
-        set_enabled(NAME, true, false)?;
+            .is_some_and(|path| same_executable(path, &exe));
+        if !current_ok {
+            set_enabled(NAME, true, portable)?;
+        }
     }
-    if actions.remove_current {
-        set_enabled(NAME, false, false)?;
-    }
-    if actions.remove_legacy {
+    if registered_path(LEGACY_AUTOSTART).is_some() {
         set_enabled(LEGACY_AUTOSTART, false, false)?;
     }
     Ok(())
 }
 
 /// Explicit settings changes address both names, avoiding duplicate login launches.
-/// Store (MSIX) installs leave the registry alone: the package startup task owns autostart.
-/// A portable copy's entry starts it with `--portable`, so it opens its own configuration.
+///
+/// Turning startup on registers the logon task and clears the `Run` entry (one channel only);
+/// turning it off clears both. Store (MSIX) installs leave everything alone: the package
+/// startup task owns autostart there.
 pub fn set_product_enabled(enabled: bool, portable: bool) -> Result<()> {
     use pecofence_core::brand::{LEGACY_AUTOSTART, NAME};
     if crate::process::is_packaged() {
         return Ok(());
     }
-    set_enabled(NAME, enabled, portable)?;
+    if enabled {
+        let exe = exe_path();
+        if crate::startup_task::install(std::path::Path::new(&exe), portable) {
+            // The task is the fast channel; a Run entry beside it would start a second copy.
+            if registered_path(NAME).is_some() {
+                set_enabled(NAME, false, false)?;
+            }
+        } else {
+            // Task registration refused: the Run entry keeps startup working.
+            set_enabled(NAME, true, portable)?;
+        }
+    } else {
+        let _ = crate::startup_task::uninstall();
+        set_enabled(NAME, false, false)?;
+    }
     if registered_path(LEGACY_AUTOSTART).is_some() {
         set_enabled(LEGACY_AUTOSTART, false, false)?;
     }
@@ -236,27 +253,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_follows_the_running_release_and_removes_duplicates() {
-        assert_eq!(
-            startup_actions(true, false, None, true),
-            StartupActions {
-                register_current: true,
-                remove_legacy: true,
-                ..Default::default()
-            }
-        );
-        assert_eq!(
-            startup_actions(true, false, Some(true), true),
-            StartupActions {
-                remove_legacy: true,
-                ..Default::default()
-            }
-        );
-        // Registered to another copy (older version elsewhere, or deleted): take over.
-        assert!(startup_actions(true, false, Some(false), false).register_current);
-    }
-
-    #[test]
     fn same_executable_ignores_case_and_tolerates_missing_files() {
         let exe = std::env::current_exe().unwrap();
         let text = exe.to_string_lossy().to_string();
@@ -266,23 +262,5 @@ mod tests {
             r"C:\nowhere\PecoFence.exe",
             r"c:\NOWHERE\pecofence.exe"
         ));
-    }
-
-    #[test]
-    fn disabled_and_development_startup_do_not_enable_the_application() {
-        assert_eq!(
-            startup_actions(false, false, Some(true), true),
-            StartupActions {
-                remove_current: true,
-                remove_legacy: true,
-                ..Default::default()
-            }
-        );
-        for wanted in [true, false] {
-            assert_eq!(
-                startup_actions(wanted, true, Some(false), true),
-                StartupActions::default()
-            );
-        }
     }
 }

@@ -1,0 +1,117 @@
+/* Design tokens for the Nodra settings page — a modern flagship glass system.
+   Base tokens are neutral, light/dark variants; `seasonal.css` layers the four seasonal
+   atmospheres on top. Keep --sheet in sync with page_background in crates/app/src/settings_host.rs. */
+:root {
+  color-scheme: dark;
+  --font-cjk: "Microsoft YaHei UI", "Microsoft YaHei";
+  --text: #f4f6fb;
+  --text2: #c3cad9;
+  --text3: #929cb3;
+  --text-disabled: #6c7486;
+  --sheet: #0f1218;
+  --group: rgba(18, 22, 32, 0.56);
+  --card: rgba(24, 28, 39, 0.72);
+  --card-solid: #1a1e29;
+  --card-stroke: rgba(255, 255, 255, 0.11);
+  --line: rgba(255, 255, 255, 0.08);
+  --control: rgba(255, 255, 255, 0.07);
+  --control-hover: rgba(255, 255, 255, 0.12);
+  --control-pressed: rgba(255, 255, 255, 0.17);
+  --control-disabled: rgba(255, 255, 255, 0.035);
+  --control-stroke: rgba(255, 255, 255, 0.1);
+  --control-stroke-bottom: rgba(255, 255, 255, 0.3);
+  --control-strong: #8c96ac;
+  --control-alt: rgba(0, 0, 0, 0.2);
+  --control-alt-hover: rgba(255, 255, 255, 0.08);
+  --subtle: rgba(255, 255, 255, 0.07);
+  --subtle-pressed: rgba(255, 255, 255, 0.05);
+  --scroll-thumb: rgba(255, 255, 255, 0.3);
+  --host-accent: #60cdff;
+  --host-accent-hover: #60cdffe6;
+  --host-on-accent: #00131c;
+  --accent: var(--season-accent, var(--host-accent));
+  --accent-hover: var(--season-accent-hover, var(--host-accent-hover));
+  --on-accent: var(--season-on-accent, var(--host-on-accent));
+  --focus: #ffffff;
+  --ok: #7ce49a;
+  --ok-bg: rgba(34, 68, 46, 0.92);
+  --error: #ff9aab;
+  --error-bg: rgba(74, 32, 38, 0.94);
+  --caution: #ffe08a;
+  --caution-bg: rgba(72, 56, 22, 0.92);
+  --shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+  --brand: #8ea6ff;
+  --r-card: 14px;
+  --r-control: 9px;
+  --glass-highlight: rgba(255, 255, 255, 0.07);
+  --h-row: 54px;
+  --h-row-lg: 70px;
+  --sp-m: 12px;
+  --wall: radial-gradient(120% 110% at 12% 0%, #3c4c86 0%, transparent 58%),
+    radial-gradient(90% 110% at 100% 100%, #7d4f6c 0%, transparent 55%),
+    linear-gradient(160deg, #20263f, #131726);
+  --mini-panel: rgba(32, 36, 48, 0.62);
+  --mini-stroke: rgba(255, 255, 255, 0.16);
+  --glass-panel: rgba(255, 255, 255, 0.05);
+  --glass-label-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+  --chevron: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='m2.5 4.25 3.5 3.5 3.5-3.5' fill='none' stroke='%23c3cad9' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  --ambient-1: #5f7cff;
+  --ambient-2: #b06cff;
+  --ambient-3: #42c7d9;
+  --ambient-opacity: 0.42;
+  --glass-blur: 22px;
+}
+
+:root.light {
+  color-scheme: light;
+  --text: #1c2130;
+  --text2: #4c5567;
+  --text3: #5e687c;
+  --text-disabled: #98a1b3;
+  --sheet: #f3f5fa;
+  --group: rgba(225, 230, 242, 0.62);
+  --card: rgba(255, 255, 255, 0.76);
+  --card-solid: #ffffff;
+  --card-stroke: rgba(22, 32, 60, 0.1);
+  --line: rgba(22, 32, 60, 0.08);
+  --control: rgba(255, 255, 255, 0.78);
+  --control-hover: rgba(255, 255, 255, 0.98);
+  --control-pressed: rgba(218, 224, 238, 0.9);
+  --control-disabled: rgba(255, 255, 255, 0.42);
+  --control-stroke: rgba(22, 32, 60, 0.12);
+  --control-stroke-bottom: rgba(22, 32, 60, 0.42);
+  --control-strong: #8791a8;
+  --control-alt: rgba(22, 32, 60, 0.05);
+  --control-alt-hover: rgba(22, 32, 60, 0.09);
+  --subtle: rgba(22, 32, 60, 0.055);
+  --subtle-pressed: rgba(22, 32, 60, 0.04);
+  --scroll-thumb: rgba(22, 32, 60, 0.3);
+  --host-accent: #005fb8;
+  --host-accent-hover: #005fb8e6;
+  --host-on-accent: #ffffff;
+  --focus: #1c2130;
+  --ok: #0f7b3a;
+  --ok-bg: #dff4e6;
+  --error: #c42b1c;
+  --error-bg: #fde7e9;
+  --caution: #9d5d00;
+  --caution-bg: #fff4ce;
+  --shadow: 0 24px 60px rgba(30, 42, 80, 0.2);
+  --brand: #4768de;
+  --glass-highlight: rgba(255, 255, 255, 0.8);
+  --wall: radial-gradient(120% 110% at 12% 0%, #a9c3f3 0%, transparent 58%),
+    radial-gradient(90% 110% at 100% 100%, #f1c3b3 0%, transparent 55%),
+    linear-gradient(160deg, #d6e0f7, #eef2fc);
+  --mini-panel: rgba(243, 245, 250, 0.8);
+  --mini-stroke: rgba(255, 255, 255, 0.55);
+  --glass-panel: rgba(255, 255, 255, 0.12);
+  --glass-label-shadow: 0 1px 2px rgba(255, 255, 255, 0.65);
+  --chevron: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='m2.5 4.25 3.5 3.5 3.5-3.5' fill='none' stroke='%234c5567' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  --ambient-1: #7aa8ff;
+  --ambient-2: #d9a7ff;
+  --ambient-3: #7bdcdf;
+  --ambient-opacity: 0.34;
+}
+
+/* The seasonal skin is only active while a season (auto or manual) is applied; `off` leaves
+   these unset so the neutral base + host accent show through. */

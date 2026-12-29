@@ -1,5 +1,6 @@
 //! `FenceViewState`: everything one fence window knows about itself, plus its smallest accessors.
 
+use super::ambient::Ambient;
 use super::*;
 
 pub struct FenceViewState {
@@ -242,7 +243,6 @@ pub struct FenceViewState {
     pub(super) type_ahead_at: Option<Instant>,
     /// Slow-double-click rename armed for this item (TIMER_RENAME).
     pub(super) pending_rename: Option<ItemId>,
-    pub(super) tip: Option<Tooltip>,
     pub(super) tip_target: Option<TipTarget>,
     pub(super) tip_shown: bool,
     /// When a visible infotip was last hidden (fast re-show while sweeping between items).
@@ -309,8 +309,13 @@ pub struct FenceViewState {
     pub(super) spares: Vec<Panel>,
     pub(super) swap_gen: usize,
     pub(super) swap_deadline: Option<Instant>,
-    /// Active-tab pill gliding to the newly selected tab: (x, w) in DIPs, 167 ms decelerate.
-    pub(super) pill_anim: Option<(Tween, Tween)>,
+    /// Active-tab pill gliding to the newly selected tab: (x, w) in DIPs, 167 ms decelerate,
+    /// plus the underline's hue travelling from the tab left behind to the tab being shown —
+    /// the colour moving with the line is what makes a switch read as one motion.
+    pub(super) pill_anim: Option<(Tween, Tween, Tween)>,
+    /// The slow ambient animation of a custom theme (breath, background drift). Its own state
+    /// is just an anchor instant, so it is a plain field rather than a shared object.
+    pub(super) ambient: Ambient,
     pub(super) stack: Rc<RenderStack>,
     pub(super) motion: Rc<Motion>,
     pub(super) frames: Rc<FrameClock>,
@@ -374,10 +379,8 @@ impl FenceViewState {
         self.expanded_w_px = (self.expanded_w_px as f32 * new_dpi as f32 / old).round() as i32;
         self.reload_icons_and_labels();
         self.snap_item_motion();
-        // The infotip window scales its max width from the owner DPI at creation: rebuild it
-        // on the next show.
+        // The drawn name is laid out for the old DPI: drop it, the next hover rebuilds it.
         self.hide_tip();
-        self.tip = None;
         true
     }
 

@@ -1,0 +1,17 @@
+{
+  "name": "nodra-settings-ui",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Build tooling for the offline Nodra settings page (ui/settings.html). No runtime dependencies.",
+  "scripts": {
+    "build:ui": "node scripts/build-settings-ui.mjs",
+    "typecheck:ui": "tsc -p ui/tsconfig.json --noEmit",
+    "test:ui": "node scripts/test-settings-ui.mjs",
+    "test:ui:headless": "node scripts/run-settings-ui-tests.mjs",
+    "check:contrast": "python scripts/check-settings-ui-contrast.py"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -392,6 +392,16 @@ impl OverStats {
 }
 
 impl FenceDropHandler {
+    /// The shell drag-image helper, created on the first drag that reaches this fence. Creating
+    /// it is a COM activation that costs ~10 ms; doing it while the fence window is created put
+    /// that cost on the startup first-frame path even though most fences are never dragged over.
+    fn helper(&mut self) -> Option<&dragdrop::DropTargetHelper> {
+        if self.helper.is_none() {
+            self.helper = dragdrop::DropTargetHelper::new();
+        }
+        self.helper.as_ref()
+    }
+
     pub(super) fn internal() -> Option<InternalDrag> {
         INTERNAL_DRAG.with(|d| d.borrow().clone())
     }
@@ -564,7 +574,7 @@ impl DropHandler for FenceDropHandler {
             self.feedback(Some(pt), key_state, allowed)
         };
         self.describe(fb.description);
-        if let Some(h) = &self.helper
+        if let Some(h) = self.helper()
             && !fb.hwnd.0.is_null()
         {
             h.drag_enter(fb.hwnd, data, pt, fb.effect);
@@ -575,7 +585,7 @@ impl DropHandler for FenceDropHandler {
     fn drag_over(&mut self, key_state: u32, pt: DragPoint, allowed: u32) -> DropEffect {
         let started = self.over_stats.begin();
         if self.kind == DropKind::None {
-            if let Some(h) = &self.helper {
+            if let Some(h) = self.helper() {
                 h.drag_over(pt, DropEffect::None);
             }
             self.over_stats.end(started);
@@ -584,7 +594,7 @@ impl DropHandler for FenceDropHandler {
         self.right_button = key_state & dragdrop::MK_RBUTTON != 0;
         let fb = self.feedback(Some(pt), key_state, allowed);
         self.describe(fb.description);
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             h.drag_over(pt, fb.effect);
         }
         self.over_stats.end(started);
@@ -634,6 +644,9 @@ impl DropHandler for FenceDropHandler {
         // of the silent default. The menu loop runs with no borrow held, after the helper has
         // taken the drag image down (`image_dropped`).
         let right = std::mem::take(&mut self.right_button) || key_state & dragdrop::MK_RBUTTON != 0;
+        // The drop itself initialises the helper if the enter/over of the same drag did not
+        // already do so; keeping that lazy keeps window creation cheap.
+        let _ = self.helper();
         let mut image_dropped = false;
         let mut drop_image = |effect: DropEffect| {
             if let Some(h) = &self.helper
@@ -860,7 +873,8 @@ impl FenceViewState {
         let title_h = self.content_y;
         let (cw, ch) = self.content_size_px();
         let x_px = x_px - self.content_x;
-        if x_px < 0 || x_px >= cw || y_px < title_h || y_px >= title_h + ch {
+        let bar_px = (self.hover_name_bar_dip() * self.scale()).round() as i32;
+        if x_px < 0 || x_px >= cw || y_px < title_h || y_px >= title_h + ch - bar_px {
             return None;
         }
         let scale = self.scale();
@@ -1045,7 +1059,7 @@ impl FenceViewState {
         {
             // A rolled fence is one title-bar target: any position within it keeps the dwell.
             self.drag_peek_armed = true;
-            window::set_timer(self.hwnd, TIMER_DRAG_PEEK, Tooltip::hover_delay_ms());
+            window::set_timer(self.hwnd, TIMER_DRAG_PEEK, hover_delay_ms());
         }
     }
 
@@ -1072,7 +1086,9 @@ impl FenceViewState {
             .filter(|i| *i < self.items.len())
             .collect();
         idx.sort_unstable();
-        // Cells in visual content DIPs, clipped to the viewport like a ListView's client area.
+        // Cells in visual content DIPs, clipped to the item band like a ListView's client area:
+        // the hover-name bar at the bottom is excluded.
+        let item_h = (height_dip - self.hover_name_bar_dip()).max(fixed);
         let cells: Vec<(usize, CellRect)> = idx
             .iter()
             .map(|&i| {
@@ -1091,7 +1107,7 @@ impl FenceViewState {
                     },
                 )
             })
-            .filter(|(_, r)| r.y + r.h > fixed && r.y < height_dip)
+            .filter(|(_, r)| r.y + r.h > fixed && r.y < item_h)
             .collect();
         if cells.len() > DRAG_IMAGE_MAX_ITEMS {
             return None;
@@ -1104,12 +1120,7 @@ impl FenceViewState {
             r = r.max(c.x + c.w);
             b = b.max(c.y + c.h);
         }
-        let (l, t, r, b) = (
-            l.max(0.0),
-            t.max(fixed),
-            r.min(width_dip),
-            b.min(height_dip),
-        );
+        let (l, t, r, b) = (l.max(0.0), t.max(fixed), r.min(width_dip), b.min(item_h));
         let (bw, bh) = (r - l, b - t);
         if bw <= 0.0 || bh <= 0.0 || !drag_image_fits(bw, bh) {
             return None;
@@ -1201,6 +1212,8 @@ impl FenceViewState {
                     insert_caret_alpha: 0.0,
                     selection_inactive: 0.0,
                     items_bottom: f32::INFINITY,
+                    hover_name: None,
+                    hover_name_bar: 0.0,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);
@@ -1271,6 +1284,8 @@ impl FenceViewState {
                     origin_x: 0.0,
                     origin_y: 0.0,
                     rows_bottom: f32::INFINITY,
+                    hover_name: None,
+                    hover_name_bar: 0.0,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);

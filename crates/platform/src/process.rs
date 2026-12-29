@@ -2,6 +2,7 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
+use std::path::Path;
 use windows_core::{Error, PCWSTR, PWSTR, Result};
 
 const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -59,16 +60,88 @@ pub fn current_pid() -> u32 {
     unsafe { GetCurrentProcessId() }
 }
 
-/// Raises this process's scheduling priority to Above Normal. At sign-in every startup app
-/// competes for CPU at Normal priority; the desktop fences must draw before the user starts
-/// clicking icons, so they get a boost. Above Normal stays below the foreground-boosted
-/// games and compilers a user may run later, and needs no administrator rights. Returns
-/// `false` when the system refused (harmless; startup continues at Normal priority).
-pub fn raise_priority_above_normal() -> bool {
+/// How this process wants to be scheduled at a given moment. Sign-in and the moment a user
+/// touches a fence need CPU now; the rest of a session must not take any away from whatever
+/// the user is actually working in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheduling {
+    /// Sign-in and the first frames: ahead of the other startup apps (Run key, updaters, tray
+    /// helpers) that are all still drawing at Normal priority.
+    Startup,
+    /// A fence is being dragged, scrolled, hovered or animated: normal priority for the length
+    /// of the interaction. Not higher: the user is already looking at that fence, so it does
+    /// not need to outrank their foreground window.
+    Active,
+    /// Idle: see [`idle`].
+    Idle,
+}
+
+fn set_class(class: u32) -> bool {
     windows_core::link!("kernel32.dll" "system" fn SetPriorityClass(hprocess: HANDLE, dpriorityclass: u32) -> windows_core::BOOL);
-    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
-    unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS).as_bool() }
+    unsafe { SetPriorityClass(GetCurrentProcess(), class).as_bool() }
+}
+
+const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Applies `state` to this process. Returns whether the system accepted it (harmless to fail:
+/// the process simply keeps the class it had).
+///
+/// `PROCESS_MODE_BACKGROUND_BEGIN` is deliberately *not* combined with an explicit class:
+/// Windows cancels background mode the moment `SetPriorityClass` is called with anything else
+/// (and lifting the CPU while background mode is on cannot be done through this API at all),
+/// so a start that wants both would end up with neither. The three states are therefore:
+///
+/// * [`Scheduling::Startup`] — `ABOVE_NORMAL`, CPU only. The disk is left alone: a start reads
+///   a handful of small files, and lowering its I/O priority would only delay the wallpaper it
+///   is waiting for.
+/// * [`Scheduling::Active`] — `NORMAL`, which also ends background mode.
+/// * [`Scheduling::Idle`] — `BELOW_NORMAL_PRIORITY_CLASS` (0x4000). Below Normal, so the system
+///   schedules this process only when nothing else wants the core; still above `IDLE`, so a
+///   timer that must fire (a folder change, a wallpaper check) is not starved on a busy machine.
+///
+/// Background *mode* (`PROCESS_MODE_BACKGROUND_BEGIN`) would lower the CPU, I/O and memory
+/// classes together, which is tempting for an idle organiser — but it replaces the class
+/// instead of modifying it, and while it is on Windows refuses all three of the explicit
+/// classes above (measured: the call reports success and the class still reads back Normal).
+/// Having it would mean giving up the ability to take `NORMAL` for the half second a user is
+/// actually dragging a fence, so the plain class is used and the I/O and memory sides are left
+/// at the defaults Windows gives every other process.
+pub fn set_scheduling(state: Scheduling) -> bool {
+    match state {
+        Scheduling::Startup => set_class(ABOVE_NORMAL_PRIORITY_CLASS),
+        Scheduling::Active => set_class(NORMAL_PRIORITY_CLASS),
+        Scheduling::Idle => set_class(BELOW_NORMAL_PRIORITY_CLASS),
+    }
+}
+
+/// The scheduling class this process is actually in, so a caller (and the log) can tell whether
+/// [`Scheduling::Idle`] really took effect.
+pub fn scheduling_class() -> u32 {
+    windows_core::link!("kernel32.dll" "system" fn GetPriorityClass(hprocess: HANDLE) -> u32);
+    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
+    unsafe { GetPriorityClass(GetCurrentProcess()) }
+}
+
+/// The startup burst: CPU above Normal, so the fences draw before the user starts clicking
+/// icons while Windows is still loading the rest of the tray. Paired with [`end_startup_burst`].
+pub fn begin_startup_burst() -> bool {
+    set_scheduling(Scheduling::Startup)
+}
+
+/// Ends the startup burst and settles to [`Scheduling::Idle`]: a fence that has been drawn does
+/// not need the CPU, the disk or the page priority of an application the user is using.
+pub fn end_startup_burst() -> bool {
+    set_scheduling(Scheduling::Idle)
+}
+
+/// Raises this process's scheduling priority to Above Normal. Kept for callers that only want
+/// the CPU half of the burst (see [`begin_startup_burst`]). Returns `false` when the system
+/// refused (harmless; startup continues at the default class).
+pub fn raise_priority_above_normal() -> bool {
+    set_scheduling(Scheduling::Startup)
 }
 
 /// Lets any process take the foreground window from this one, e.g. the running instance that
@@ -243,4 +316,29 @@ pub fn spawn_detached(exe: &str, args: &[&str]) -> Result<u32> {
         let _ = CloseHandle(pi.hProcess);
         Ok(pi.dwProcessId)
     }
+}
+
+/// Runs a command and waits for it, returning its exit code and the bytes it wrote to stdout.
+///
+/// Used for the few external system tools whose *result* we need (`schtasks` for the startup
+/// task): `spawn_detached` is fire-and-forget and cannot report whether an update worked. No
+/// shell is involved — the executable is launched directly — so arguments with spaces or non-
+/// ASCII text (a Chinese install path) need no quoting discipline beyond the array itself.
+pub fn run_and_wait(exe: &Path, args: &[&str]) -> std::io::Result<(i32, Vec<u8>)> {
+    let (code, out, _) = run_and_wait_verbose(exe, args)?;
+    Ok((code, out))
+}
+
+/// Same, with stderr kept: `schtasks` reports why it refused on stderr, and dropping it left the
+/// startup-task log with a bare `E_FAIL` and no reason (the field had a blank `output=` next to
+/// it for months). Also keeps the spawn failure distinguishable from a non-zero exit.
+pub fn run_and_wait_verbose(exe: &Path, args: &[&str]) -> std::io::Result<(i32, Vec<u8>, Vec<u8>)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    let code = output.status.code().unwrap_or(-1);
+    Ok((code, output.stdout, output.stderr))
 }

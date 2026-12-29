@@ -6,15 +6,261 @@ use core::ffi::c_void;
 use std::time::{Duration, Instant};
 use windows_core::PCWSTR;
 
-windows_core::link!("winhttp.dll" "system" fn WinHttpOpen(agent: PCWSTR, access: u32, proxy: PCWSTR, bypass: PCWSTR, flags: u32) -> *mut c_void);
-windows_core::link!("winhttp.dll" "system" fn WinHttpConnect(session: *mut c_void, server: PCWSTR, port: u16, reserved: u32) -> *mut c_void);
-windows_core::link!("winhttp.dll" "system" fn WinHttpOpenRequest(connect: *mut c_void, verb: PCWSTR, object: PCWSTR, version: PCWSTR, referrer: PCWSTR, accept: *const PCWSTR, flags: u32) -> *mut c_void);
-windows_core::link!("winhttp.dll" "system" fn WinHttpSetTimeouts(handle: *mut c_void, resolve: i32, connect: i32, send: i32, receive: i32) -> i32);
-windows_core::link!("winhttp.dll" "system" fn WinHttpSendRequest(request: *mut c_void, headers: PCWSTR, headers_len: u32, optional: *const c_void, optional_len: u32, total_len: u32, context: usize) -> i32);
-windows_core::link!("winhttp.dll" "system" fn WinHttpReceiveResponse(request: *mut c_void, reserved: *mut c_void) -> i32);
-windows_core::link!("winhttp.dll" "system" fn WinHttpQueryHeaders(request: *mut c_void, info: u32, name: PCWSTR, buffer: *mut c_void, len: *mut u32, index: *mut u32) -> i32);
-windows_core::link!("winhttp.dll" "system" fn WinHttpReadData(request: *mut c_void, buffer: *mut c_void, to_read: u32, read: *mut u32) -> i32);
-windows_core::link!("winhttp.dll" "system" fn WinHttpCloseHandle(handle: *mut c_void) -> i32);
+// WinHTTP is loaded on first use rather than statically imported: a static import maps and
+// validates winhttp.dll on every launch even though only a background update check or the
+// feedback form ever calls it. Nothing on the startup path waits for it.
+windows_core::link!("kernel32.dll" "system" fn LoadLibraryW(lpfilename : *const u16) -> *mut c_void);
+windows_core::link!("kernel32.dll" "system" fn GetProcAddress(hmodule : *mut c_void, lpprocname : *const u8) -> *const c_void);
+
+struct WinHttp {
+    _module: *mut c_void,
+    open: unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, u32) -> *mut c_void,
+    connect: unsafe extern "system" fn(*mut c_void, PCWSTR, u16, u32) -> *mut c_void,
+    open_request: unsafe extern "system" fn(
+        *mut c_void,
+        PCWSTR,
+        PCWSTR,
+        PCWSTR,
+        PCWSTR,
+        *const PCWSTR,
+        u32,
+    ) -> *mut c_void,
+    set_timeouts: unsafe extern "system" fn(*mut c_void, i32, i32, i32, i32) -> i32,
+    send_request:
+        unsafe extern "system" fn(*mut c_void, PCWSTR, u32, *const c_void, u32, u32, usize) -> i32,
+    receive_response: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+    query_headers:
+        unsafe extern "system" fn(*mut c_void, u32, PCWSTR, *mut c_void, *mut u32, *mut u32) -> i32,
+    read_data: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut u32) -> i32,
+    close_handle: unsafe extern "system" fn(*mut c_void) -> i32,
+}
+// SAFETY: the module handle and entry-point pointers never change after initialisation.
+unsafe impl Send for WinHttp {}
+unsafe impl Sync for WinHttp {}
+
+fn winhttp() -> Option<&'static WinHttp> {
+    use std::sync::OnceLock;
+    static LOADER: OnceLock<Option<WinHttp>> = OnceLock::new();
+    LOADER
+        .get_or_init(|| unsafe {
+            const DLL_NAME: &[u16] = &[119, 105, 110, 104, 116, 116, 112, 46, 100, 108, 108, 0];
+            let module = LoadLibraryW(DLL_NAME.as_ptr());
+            if module.is_null() {
+                return None;
+            }
+            macro_rules! sym {
+                ($name:literal, $ty:ty) => {{
+                    let raw = GetProcAddress(module, concat!($name, "\0").as_ptr());
+                    if raw.is_null() {
+                        return None;
+                    }
+                    std::mem::transmute::<*const c_void, $ty>(raw)
+                }};
+            }
+            Some(WinHttp {
+                _module: module,
+                open: sym!(
+                    "WinHttpOpen",
+                    unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, u32) -> *mut c_void
+                ),
+                connect: sym!(
+                    "WinHttpConnect",
+                    unsafe extern "system" fn(*mut c_void, PCWSTR, u16, u32) -> *mut c_void
+                ),
+                open_request: sym!(
+                    "WinHttpOpenRequest",
+                    unsafe extern "system" fn(
+                        *mut c_void,
+                        PCWSTR,
+                        PCWSTR,
+                        PCWSTR,
+                        PCWSTR,
+                        *const PCWSTR,
+                        u32,
+                    ) -> *mut c_void
+                ),
+                set_timeouts: sym!(
+                    "WinHttpSetTimeouts",
+                    unsafe extern "system" fn(*mut c_void, i32, i32, i32, i32) -> i32
+                ),
+                send_request: sym!(
+                    "WinHttpSendRequest",
+                    unsafe extern "system" fn(
+                        *mut c_void,
+                        PCWSTR,
+                        u32,
+                        *const c_void,
+                        u32,
+                        u32,
+                        usize,
+                    ) -> i32
+                ),
+                receive_response: sym!(
+                    "WinHttpReceiveResponse",
+                    unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32
+                ),
+                query_headers: sym!(
+                    "WinHttpQueryHeaders",
+                    unsafe extern "system" fn(
+                        *mut c_void,
+                        u32,
+                        PCWSTR,
+                        *mut c_void,
+                        *mut u32,
+                        *mut u32,
+                    ) -> i32
+                ),
+                read_data: sym!(
+                    "WinHttpReadData",
+                    unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut u32) -> i32
+                ),
+                close_handle: sym!(
+                    "WinHttpCloseHandle",
+                    unsafe extern "system" fn(*mut c_void) -> i32
+                ),
+            })
+        })
+        .as_ref()
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpOpen(
+    agent: PCWSTR,
+    access: u32,
+    proxy: PCWSTR,
+    bypass: PCWSTR,
+    flags: u32,
+) -> *mut c_void {
+    // SAFETY: the caller passes the same arguments the static import took; the loader is
+    // resolved from the real winhttp.dll exports.
+    match winhttp() {
+        Some(loader) => unsafe { (loader.open)(agent, access, proxy, bypass, flags) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpConnect(
+    session: *mut c_void,
+    server: PCWSTR,
+    port: u16,
+    reserved: u32,
+) -> *mut c_void {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe { (loader.connect)(session, server, port, reserved) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpOpenRequest(
+    connect: *mut c_void,
+    verb: PCWSTR,
+    object: PCWSTR,
+    version: PCWSTR,
+    referrer: PCWSTR,
+    accept: *const PCWSTR,
+    flags: u32,
+) -> *mut c_void {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe {
+            (loader.open_request)(connect, verb, object, version, referrer, accept, flags)
+        },
+        None => core::ptr::null_mut(),
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpSetTimeouts(
+    handle: *mut c_void,
+    resolve: i32,
+    connect: i32,
+    send: i32,
+    receive: i32,
+) -> i32 {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe { (loader.set_timeouts)(handle, resolve, connect, send, receive) },
+        None => 0,
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpSendRequest(
+    request: *mut c_void,
+    headers: PCWSTR,
+    headers_len: u32,
+    optional: *const c_void,
+    optional_len: u32,
+    total_len: u32,
+    context: usize,
+) -> i32 {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe {
+            (loader.send_request)(
+                request,
+                headers,
+                headers_len,
+                optional,
+                optional_len,
+                total_len,
+                context,
+            )
+        },
+        None => 0,
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpReceiveResponse(request: *mut c_void, reserved: *mut c_void) -> i32 {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe { (loader.receive_response)(request, reserved) },
+        None => 0,
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpQueryHeaders(
+    request: *mut c_void,
+    info: u32,
+    name: PCWSTR,
+    buffer: *mut c_void,
+    len: *mut u32,
+    index: *mut u32,
+) -> i32 {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe { (loader.query_headers)(request, info, name, buffer, len, index) },
+        None => 0,
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpReadData(
+    request: *mut c_void,
+    buffer: *mut c_void,
+    to_read: u32,
+    read: *mut u32,
+) -> i32 {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe { (loader.read_data)(request, buffer, to_read, read) },
+        None => 0,
+    }
+}
+
+#[allow(non_snake_case)]
+unsafe fn WinHttpCloseHandle(handle: *mut c_void) -> i32 {
+    // SAFETY: as WinHttpOpen.
+    match winhttp() {
+        Some(loader) => unsafe { (loader.close_handle)(handle) },
+        None => 0,
+    }
+}
 
 const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;

@@ -90,6 +90,13 @@ pub(super) fn scrollbar_track(fixed_top: f32, view_h: f32) -> (f32, f32) {
     (fixed_top + button, (view_h - 2.0 * button).max(1.0))
 }
 
+/// Height (DIPs) of the item band inside a content viewport `viewport_h` DIPs tall with a
+/// fixed top part (details header) and the dedicated hover-name bar reserved at the bottom.
+/// Never below 1 DIP so a tiny fence still has a usable scrolling area.
+pub(super) fn item_band_h(viewport_h: f32, fixed_top: f32, bar_h: f32) -> f32 {
+    (viewport_h - fixed_top - bar_h).max(1.0)
+}
+
 /// Thumb length for a viewport `view_h` over `content_h` on a `track_h` track.
 pub(super) fn scrollbar_thumb_h(track_h: f32, view_h: f32, content_h: f32) -> f32 {
     (track_h * view_h / content_h)
@@ -163,7 +170,11 @@ impl FenceViewState {
     /// the user left stays within the real range and the fence unrolls exactly where it was
     /// (a collapsed container has no viewport of its own).
     pub(super) fn band_h(&self, layout: &ItemLayout) -> f32 {
-        (self.viewport_h_px() as f32 / self.scale() - layout.fixed_top()).max(1.0)
+        item_band_h(
+            self.viewport_h_px() as f32 / self.scale(),
+            layout.fixed_top(),
+            self.hover_name_bar_dip(),
+        )
     }
 
     /// Viewport (DIPs below the fixed header) the items scroll in: the band, or with

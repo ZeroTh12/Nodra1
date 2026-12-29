@@ -220,15 +220,44 @@ impl App {
 
     /// Shows `tab`'s items in its host window.
     pub(super) fn switch_tab(&mut self, host: FenceId, tab: FenceId) {
+        let perf = pecofence_core::brand::var_os("PECOFENCE_PERF").is_some();
+        let start = Instant::now();
+        let mut lap = start;
+        let mut stages: Vec<(&'static str, u128)> = Vec::new();
+        macro_rules! mark {
+            ($name:literal) => {{
+                if perf {
+                    stages.push(($name, lap.elapsed().as_micros()));
+                    lap = Instant::now();
+                }
+            }};
+        }
         let host = self.state.host_of(host);
         if !self.state.tabs_of(host).contains(&tab) {
             return;
         }
         self.state.set_active_tab(host, tab);
+        mark!("set_active_tab");
         self.refresh_fence(tab);
+        mark!("refresh_fence");
         // The host's frame belongs to all tabs. Snapping it to each tab's different row
         // height made repeated Icons/Details switches grow the window and lose scroll.
         self.apply_fence_view(host);
+        mark!("apply_fence_view");
         self.schedule_save();
+        mark!("schedule_save");
+        let _ = lap;
+        if perf {
+            let stages: Vec<String> = stages
+                .iter()
+                .map(|(name, us)| format!("{name}={}ms", *us as f64 / 1000.0))
+                .collect();
+            tracing::info!(
+                target: "pecofence::perf",
+                total_ms = start.elapsed().as_secs_f64() * 1000.0,
+                stages = %stages.join(" "),
+                "switch_tab stages"
+            );
+        }
     }
 }

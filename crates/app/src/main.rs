@@ -185,6 +185,7 @@ fn show_running_settings(instance: Option<&str>) {
 }
 
 fn main() -> Result<()> {
+    let boot = std::time::Instant::now();
     // `PECOFENCE_INSTANCE=<name>` runs a second, independent instance (developer testing with
     // `--portable`); the default name keeps one PecoFence per session. Checked before logging
     // starts: a second launch must leave the running instance's log files alone (it used to
@@ -211,17 +212,28 @@ fn main() -> Result<()> {
     };
 
     init_logging(instance.as_deref());
+    tracing::debug!(
+        ms = boot.elapsed().as_secs_f64() * 1000.0,
+        "boot: logging ready"
+    );
     install_panic_hook();
-    // Launches from the Run key race the rest of the sign-in workload at Normal priority;
-    // Above Normal keeps the fences' first draw fast (harmless for manual launches).
-    if pecofence_platform::process::raise_priority_above_normal() {
-        tracing::debug!("process priority raised to Above Normal");
+    // A sign-in start races every other startup app, and the disk is busy with the same pile of
+    // launches; the burst takes the CPU above Normal and puts the disk at background priority so
+    // the fences win the first frame without ever delaying anything the user is waiting for.
+    // `App::create` ends it once the fences are up (see `settle_scheduling`); a manual launch
+    // takes the same path and nobody notices 200 ms of it.
+    if pecofence_platform::process::begin_startup_burst() {
+        tracing::debug!("startup burst applied (cpu above normal, disk background)");
     } else {
-        tracing::debug!("process priority boost refused; continuing at Normal");
+        tracing::debug!("startup burst refused; continuing at the default class");
     }
     if let Some(dir) = log_dir() {
         pecofence_platform::crashlog::install(dir, instance.as_deref().unwrap_or("main"));
     }
+    tracing::debug!(
+        ms = boot.elapsed().as_secs_f64() * 1000.0,
+        "boot: crash handler installed"
+    );
 
     let mut args = parse_args();
     args.instance = instance;
@@ -235,8 +247,22 @@ fn main() -> Result<()> {
         tracing::warn!(error = %e, "restart after updates not registered");
     }
 
+    tracing::debug!(
+        ms = boot.elapsed().as_secs_f64() * 1000.0,
+        "boot: restart registration done"
+    );
     window::set_process_dpi_awareness_v2();
+    tracing::debug!(
+        ms = boot.elapsed().as_secs_f64() * 1000.0,
+        "boot: DPI awareness set"
+    );
+    // OLE (STA) must be ready before the renderer's composition dispatcher queue; its
+    // ~30 ms cold cost on some machines is why the ownership/decode work above runs before it.
     let _ole = OleGuard::init()?;
+    tracing::debug!(
+        ms = boot.elapsed().as_secs_f64() * 1000.0,
+        "boot: COM and DPI ready"
+    );
 
     let cell = app::App::create(args)?;
     if let Some(ms) = exit_after {

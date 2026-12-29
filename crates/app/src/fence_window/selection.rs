@@ -525,13 +525,15 @@ impl FenceViewState {
         };
     }
 
-    /// Item area (client px) for the marquee auto-scroll test: (top, bottom).
+    /// Item area (client px) for the marquee auto-scroll test: (top, bottom). The dedicated
+    /// hover-name bar at the bottom of the content area is not part of the item band.
     pub(super) fn marquee_band_px(&self) -> (i32, i32) {
         let scale = self.scale();
         let (cw, ch) = self.content_size_px();
         let fixed = self.layout(cw as f32 / scale).fixed_top();
         let top = self.content_y + (fixed * scale) as i32;
-        (top, self.content_y + ch)
+        let bottom = self.content_y + ch - (self.hover_name_bar_dip() * scale).round() as i32;
+        (top, bottom.max(top))
     }
 
     /// Updates the item / title-row hover; returns `(item_changed, title_changed)` so the

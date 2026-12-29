@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// How long a view-only desktop refresh notice waits for the rest of its burst.
+///
+/// Explorer sends a shell notice per affected path, and a refresh (or an install writing file
+/// associations) produces dozens at once. Repainting every fence for each of them is what the
+/// user feels as stutter, so a notice starts the window and later ones inside it are absorbed.
+/// Real file-set changes take the other branch of `on_fs_changed` and never wait.
+const REFRESH_REPAINT_INTERVAL: Duration = Duration::from_millis(250);
+
 /// Starts a watcher on `dir` whose batches land in `pending` and poke the control window.
 pub(super) fn start_watcher(
     dir: &Path,
@@ -244,10 +252,22 @@ impl App {
             // notice, and the re-read listing can match what the fences already show — the file
             // set did not change, only the view did. Without this branch the fences then stay
             // untouched while Explorer repaints, which is the reported "the desktop refreshes and
-            // my fences do not". The list is clean, so no icon key is dropped; only the bitmaps
-            // go, and they reload lazily (no re-extraction, no stall).
-            tracing::info!("desktop refresh notice; fences repainting");
-            self.refresh_all_as(true);
+            // my fences do not".
+            //
+            // Explorer emits these notices in bursts: one session logged 250 of them, mostly
+            // `SHCNE_ASSOCCHANGED`-style noise no fence cares about. Each one repainted every
+            // fence, which is a visible hitch on a three-monitor desktop. Coalescing them into
+            // one repaint per burst is what makes this branch cheap; the interval is a burst
+            // window, not a polling rate, because a changed file listing never enters here.
+            let now = Instant::now();
+            if self
+                .last_refresh_repaint
+                .is_none_or(|t| now.duration_since(t) >= REFRESH_REPAINT_INTERVAL)
+            {
+                self.last_refresh_repaint = Some(now);
+                tracing::debug!("desktop refresh notice; fences repainting");
+                self.refresh_all_as(true);
+            }
         }
         self.push_workspace_summary();
     }
@@ -361,5 +381,28 @@ impl App {
             w.drop_icons();
         }
         self.push_workspace_summary();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The coalescing window must be long enough to absorb a burst and short enough that a
+    /// deliberate refresh still repaints at once.
+    #[test]
+    fn refresh_repaint_window_absorbs_a_burst_without_lagging_a_click() {
+        // Explorer emits one notice per affected path; a refresh of a 109-item desktop produces
+        // dozens within a few hundred ms. A window shorter than that would repaint once per
+        // notice — the 250 notices per session that made this path dominant.
+        assert!(
+            REFRESH_REPAINT_INTERVAL >= Duration::from_millis(150),
+            "window too short to absorb a notice burst"
+        );
+        // A window longer than half a second would make a user-pressed F5 feel ignored.
+        assert!(
+            REFRESH_REPAINT_INTERVAL <= Duration::from_millis(500),
+            "window too long: a manual refresh would look broken"
+        );
     }
 }

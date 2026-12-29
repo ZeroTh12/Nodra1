@@ -43,3 +43,11 @@ Thumbs.db
 # WorkBuddy local notes
 /.workbuddy/
 /certs/
+.agent-runs/
+
+# Local UI test artifacts (playwright snapshots, screenshots)
+.playwright-cli/
+.screenshots/ui-*.png
+
+# Cargo target dir used by review builds
+/target-review/

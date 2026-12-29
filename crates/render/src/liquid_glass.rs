@@ -352,7 +352,10 @@ pub(crate) fn displacement_field(
             return (0.0, 0.0);
         }
         // Sample inward: the convex rim compresses the backdrop behind it.
-        ((nx * rim + tx * eased) * scale, (ny * rim + ty * eased) * scale)
+        (
+            (nx * rim + tx * eased) * scale,
+            (ny * rim + ty * eased) * scale,
+        )
     };
     // Beyond the column where the top edge becomes the nearest one, the offset stops
     // depending on x: one evaluation per row, then a straight fill. That covers the whole

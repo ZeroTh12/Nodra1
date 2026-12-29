@@ -80,6 +80,53 @@ pub struct Theme {
     /// A custom theme's light and dark ink, which the text switches to over a bright or a
     /// dark backdrop (None = the built-in style's).
     pub custom_inks: Option<[Ink; 2]>,
+    /// A custom theme's panel material (None-shaped for the built-in styles).
+    pub panel: PanelMaterial,
+    /// How much this fence should draw attention to itself, 0..=1: 1 while it owns the
+    /// foreground, fading to 0 as another window takes it. A theme may spend this on a glow
+    /// around the plate; the built-in styles ignore it.
+    pub attention: f32,
+    /// The custom theme's animation budget, already resolved against its own `[motion]`
+    /// switch: the window samples the breath from these numbers instead of re-parsing the
+    /// theme file. All zero for the built-in styles, which never animate on their own.
+    pub motion: ThemeMotion,
+    /// A custom theme's icon tile (off for the built-in styles).
+    pub tile: TileMaterial,
+    /// A custom theme's interior backdrop washes (off for the built-in styles).
+    pub backdrop: ThemeBackdrop,
+    /// A custom theme's falling snow (off unless the theme asks for `kind = "snow"`).
+    pub snow: SnowBackdrop,
+    /// Where the backdrop drift (and snow fall) is in its cycle, 0..=1, supplied by the
+    /// window each draw. A constant value simply means a still backdrop.
+    pub drift_phase: f32,
+    /// Whether the window is currently allowed to run ambient motion (theme budget on and the
+    /// system animation switch on). GPU-backed theme layers keep animating in the compositor
+    /// only while this is true; otherwise they rest in a still arrangement.
+    pub drift_running: bool,
+}
+
+/// A custom theme's animation budget, flattened onto the theme so the render side needs no
+/// handle on the parsed file. Durations are `0.0` when the theme keeps that animation off.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeMotion {
+    /// The breathing period of an active fence's glow, in milliseconds.
+    pub breath_ms: f32,
+    /// The hover shimmer duration, in milliseconds.
+    pub shimmer_ms: f32,
+    /// The background drift period, in seconds.
+    pub drift_s: f32,
+}
+
+impl ThemeMotion {
+    pub const OFF: Self = Self {
+        breath_ms: 0.0,
+        shimmer_ms: 0.0,
+        drift_s: 0.0,
+    };
+    /// Whether this theme asks for any ambient animation at all.
+    pub fn animates(&self) -> bool {
+        self.breath_ms > 0.0 || self.shimmer_ms > 0.0 || self.drift_s > 0.0
+    }
 }
 
 /// Liquid Glass lens strength, as multiples of the built-in refraction and rim light.
@@ -116,6 +163,132 @@ impl ShadowOverride {
         blur: None,
         offset: None,
     };
+}
+
+/// A custom theme's panel material: the three pieces the specification makes mandatory
+/// together — a subtle 180° gradient, a 1 px top inner highlight and an outer shadow from one
+/// light direction — plus the extras a rich theme may add (edge hairline, glow, ambient
+/// background layers). Built-in styles carry [`PanelMaterial::NONE`], which keeps their own
+/// established drawing path untouched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelMaterial {
+    /// `None` for a built-in style: no gradient, no extra highlight.
+    pub gradient: Option<(ColorF, ColorF)>,
+    /// The 1 px inner highlight along the panel's top edge.
+    pub top_highlight: ColorF,
+    /// The hairline that fades in from both ends along the top edge — the "gold thread" that
+    /// makes a flat panel read as inlaid rather than printed. `None` = no such line.
+    pub edge_line: Option<ColorF>,
+    /// The glow behind an active fence, drawn as an outward halo. `None` = no glow.
+    pub glow: Option<ColorF>,
+    /// A theme's own border colour, used instead of the plate rim when set.
+    pub rim: Option<ColorF>,
+    /// The rim colour when this fence holds the foreground: the accent at a strength that
+    /// actually reads, which a lerp between the resting rim and its low-alpha glow cannot
+    /// reach (both are the same gold).
+    pub rim_active: Option<ColorF>,
+}
+
+impl PanelMaterial {
+    pub const NONE: Self = Self {
+        gradient: None,
+        top_highlight: ColorF {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        },
+        edge_line: None,
+        glow: None,
+        rim: None,
+        rim_active: None,
+    };
+    /// Whether this theme asks for the v2 material drawing at all.
+    pub fn is_custom(&self) -> bool {
+        self.gradient.is_some() || self.top_highlight.a > 0.0 || self.rim.is_some()
+    }
+}
+
+/// A custom theme's icon tile: the rounded plate behind each icon in the grid layout.
+///
+/// A bare icon sits straight on the panel, which reads as a plain list of pictures. A tile —
+/// a shallow top-to-bottom gradient, a 1 px lighter edge and a soft drop shadow — gives each
+/// icon its own lit surface, which is what makes a themed fence look like furniture rather
+/// than a file listing. Built-in styles carry [`TileMaterial::NONE`] (no tile is drawn), so
+/// their look is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileMaterial {
+    pub top: ColorF,
+    pub bottom: ColorF,
+    /// The resting border, and the border when the pointer is over the cell.
+    pub border: ColorF,
+    pub border_hover: ColorF,
+    /// The 1 px inner highlight along the tile's top edge.
+    pub highlight: ColorF,
+    /// Snow theme only: draw the tile as a static frosted-acrylic glass lens (soft inner rim,
+    /// diagonal sheen, refracted highlight) instead of the flat rounded tile. Keeps the tile's
+    /// exact outer bounds and never animates.
+    pub glass: bool,
+    /// Cool edge tint for the glass lens rim (the theme's icon ink).
+    pub glass_tint: ColorF,
+}
+
+/// A custom theme's interior backdrop: the soft colour layers behind the icons, inside the
+/// plate. Two colours, drawn as wide radial washes, give a flat panel depth without a picture
+/// and without touching the icon bitmaps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeBackdrop {
+    pub layer1: ColorF,
+    pub layer2: ColorF,
+}
+
+impl ThemeBackdrop {
+    pub const NONE: Self = Self {
+        layer1: ColorF::TRANSPARENT,
+        layer2: ColorF::TRANSPARENT,
+    };
+    pub fn is_on(&self) -> bool {
+        self.layer1.a > 0.0 || self.layer2.a > 0.0
+    }
+}
+
+/// A custom theme's falling snow: three parallax layers of irregular ice crystals drifting
+/// from the top of the plate to the bottom. `near` is the bright foreground/mid snow, `far`
+/// the smaller, dimmer crystals behind them. Only snowflakes are drawn (no dust or bokeh).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnowBackdrop {
+    pub near: ColorF,
+    pub far: ColorF,
+    pub count: u16,
+    pub speed: f32,
+}
+
+impl SnowBackdrop {
+    pub const NONE: Self = Self {
+        near: ColorF::TRANSPARENT,
+        far: ColorF::TRANSPARENT,
+        count: 0,
+        speed: 1.0,
+    };
+    pub fn is_on(&self) -> bool {
+        self.count > 0 && (self.near.a > 0.0 || self.far.a > 0.0)
+    }
+}
+
+impl TileMaterial {
+    pub const NONE: Self = Self {
+        top: ColorF::TRANSPARENT,
+        bottom: ColorF::TRANSPARENT,
+        border: ColorF::TRANSPARENT,
+        border_hover: ColorF::TRANSPARENT,
+        highlight: ColorF::TRANSPARENT,
+        glass: false,
+        glass_tint: ColorF::TRANSPARENT,
+    };
+    /// Whether a tile is drawn at all.
+    pub fn is_on(&self) -> bool {
+        self.top.a > 0.0 || self.bottom.a > 0.0 || self.border.a > 0.0
+    }
 }
 
 /// The text and control-feedback tokens that follow the backdrop under them (see
@@ -188,6 +361,14 @@ impl Theme {
             lens: Lens::BUILT_IN,
             shadow: ShadowOverride::NONE,
             custom_inks: None,
+            panel: PanelMaterial::NONE,
+            attention: 0.0,
+            motion: ThemeMotion::OFF,
+            tile: TileMaterial::NONE,
+            backdrop: ThemeBackdrop::NONE,
+            snow: SnowBackdrop::NONE,
+            drift_phase: 0.0,
+            drift_running: false,
         }
     }
 
@@ -225,6 +406,14 @@ impl Theme {
             lens: Lens::BUILT_IN,
             shadow: ShadowOverride::NONE,
             custom_inks: None,
+            panel: PanelMaterial::NONE,
+            attention: 0.0,
+            motion: ThemeMotion::OFF,
+            tile: TileMaterial::NONE,
+            backdrop: ThemeBackdrop::NONE,
+            snow: SnowBackdrop::NONE,
+            drift_phase: 0.0,
+            drift_running: false,
         }
     }
 
@@ -497,6 +686,35 @@ pub fn lerp(a: ColorF, b: ColorF, t: f32) -> ColorF {
         g: mix(a.g, b.g),
         b: mix(a.b, b.b),
         a: mix(a.a, b.a),
+    }
+}
+
+/// HSL to sRGB, `hue` in turns (0..1 = red → violet → red), `saturation` 0..1.
+///
+/// Used for the tab strip's spectrum: the underline is the one place several hues appear at
+/// once, and expressing them by hue keeps the set coherent instead of inventing colours per
+/// tab. Saturation stays well under full: a 20 DIP line of pure `#FF3D3D` reads as a warning
+/// light, while the same hue at 45 % reads as a designed accent.
+pub fn hsl_colour(hue: f32, saturation: f32, lightness: f32, alpha: f32) -> ColorF {
+    let h = (hue.rem_euclid(1.0)) * 6.0;
+    let l = lightness.clamp(0.0, 1.0);
+    let sat = saturation.clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * sat;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c * 0.5;
+    ColorF {
+        r: r + m,
+        g: g + m,
+        b: b + m,
+        a: alpha,
     }
 }
 

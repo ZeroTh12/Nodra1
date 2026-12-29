@@ -1,149 +1,129 @@
 # Custom themes
 
-A custom theme is a JSON file that starts from one of the built-in styles, Fluent or Liquid
-Glass, and changes some of its values: the frosting and tint of the wallpaper behind the fences,
-the Liquid Glass lens, the corners, the shadow, the fonts and the colours. Sizes and layout
-(title bar height, icon spacing) stay as they are, so a theme never moves or resizes a fence.
+A custom theme is a TOML file in the configuration's `themes` folder (version 2 format). It
+defines a look on its own — colours, panel material, a small motion budget and an interior
+background — instead of patching a built-in style. Sizes and layout (title bar height, icon
+spacing) stay as they are, so a theme never moves or resizes a fence. Fonts follow the system
+and are not part of a theme.
 
 ## Using a theme
 
-1. Settings › 常规 › 自定义主题 › 打开主题文件夹 opens the `themes` folder next to
-   `config.json` (`%APPDATA%\PecoFence\themes`; the portable edition uses `config\themes` next to
-   the program). When the folder is missing, the button makes it and puts three example
-   themes in it, named in the interface language: Frosted Glass (a frosted Liquid Glass), Warm
-   (Fluent in warm colours) and Rounded (Fluent with larger corners and a softer shadow).
-   Deleted examples do not come back.
-2. Put a theme file there, or copy an example and change it. Each `.json` file is one theme,
-   and its file name is the name Settings lists.
-3. Choose it in the 自定义主题 list. A click on the Fluent or Liquid Glass tile goes back to that
-   built-in style.
+1. Four themes are built into the application and need no file on disk: `xuanjin-royal`
+   (玄金·暗黑皇族金), `liuli-aurora` (琉璃·极光玻璃), `moxuan-cinnabar` (墨玄·水墨朱砂) and
+   `shuyin-dawn` (曙银·拂晓银白). They are always available in the 自定义主题 gallery, in a
+   fresh install or with no `themes` folder at all. A `themes` folder written by an older
+   version that contains an unmodified copy of a shipped theme has that copy removed on start
+   (an edited copy is kept, and is then your own theme).
+2. Your own themes are TOML files in the `themes` folder next to `config.json`
+   (`%APPDATA%\PecoFence\themes`; the portable edition uses `config\themes` next to the
+   program): Settings › 常规 › 自定义主题 › 打开主题文件夹 opens the folder and creates it if it
+   does not exist. Each `.toml` file is one theme; its file name (without `.toml`) is the value
+   stored in `customTheme`, while `[meta].name` is the name the picker shows. A file with the
+   same name as a built-in theme replaces that entry (it shadows the built-in one).
+3. Choose a theme in the 自定义主题 gallery. A click on the Fluent or Liquid Glass tile goes
+   back to that built-in style.
 
 The fences change as soon as the chosen file is saved, so you can keep the file open in an
 editor and try values. When the file cannot be read or has a mistake, the fences keep the
 built-in style, and Settings shows what is wrong (the log has the same line).
 
-From a terminal: `pecofence-cli settings set customTheme "Frosted Glass" --string`, and
-`pecofence-cli settings set customTheme null` to go back.
+From a terminal: `pecofence-cli settings set customTheme xuanjin-royal --string`, and
+`pecofence-cli settings set customTheme null` to go back to the built-in style.
 
 ## The file
 
-```json
-{
-  "base": "liquidGlass",
-  "blur": 8,
-  "refraction": 0.85,
-  "rimLight": 1.2,
-  "cornerRadius": 22,
-  "light": { "tint": "#FFFFFF38", "luminosity": 0.15 },
-  "dark": { "tint": "#1E212866", "luminosity": 0.15 }
-}
+The file has five sections. Every key is optional except `[meta].version` (must be `2`) and
+`[meta].id`.
+
+```toml
+[meta]
+version = 2
+id = "my-theme"
+name = "My theme"
+scheme = "dark"          # dark | light — the theme follows its own scheme, not Windows'
+description = "..."
+
+[colors]
+base = "#101216"
+surface = "#15171C"
+surface_elevated = "#1C1F26"
+surface_hover = "#242833"
+border = "rgba(198, 160, 82, 0.16)"
+border_active = "rgba(212, 175, 96, 0.40)"
+accent = "#C6A052"
+accent_bright = "#E8C87A"
+accent_glow = "rgba(198, 160, 82, 0.18)"
+text_primary = "#F0EADC"
+text_secondary = "#B3AC9C"
+text_disabled = "#7A756A"
+icon_stroke = "#C6A052"
+selection = "rgba(198, 160, 82, 0.22)"
+
+[material]
+panel_gradient_top = "#1B1D22"
+panel_gradient_bottom = "#111216"
+grain_opacity = 0.03       # 0 – 0.05
+top_highlight = "rgba(255, 246, 220, 0.05)"
+shadow = "rgba(0, 0, 0, 0.50)"
+corner_radius_px = 14      # clamped to 8 – 20
+blur_px = 12               # clamped to 0 – 32
+decor = true               # optional: icon tiles, edge glow, focus rim, grain
+
+[motion]
+enabled = true
+breath_ms = 5200           # 0 or at least 4000 (below that is disabled)
+shimmer_ms = 700           # 0 or 300 – 900
+drift_s = 0                # 0 or at least 30
+max_alpha = 0.18           # clamped to 0 – 0.3
+respect_reduced_motion = true
+
+[background]
+kind = "none"              # none | drift | aurora | ink | snow (drift and snow are drawn; the others keep the plate flat)
+layer1 = "rgba(198, 160, 82, 0.10)"
+layer2 = "rgba(120, 160, 220, 0.08)"
+flake_count = 44           # snow only: 0–360, default 30 (irregular crystal flakes across near/mid/far; near + mid + far seed a few more than this number)
+fall_speed = 1.0           # snow only: 0.2–3.0 multiplier on the fall pace (default 1.0)
 ```
 
-- `base` is required: `"fluent"` or `"liquidGlass"`.
-- Keys at the top level apply in both colour modes. The same keys inside `"light"` or `"dark"`
-  apply only in that mode and win over the top level. Fonts go at the top level only.
-- Colours are `"#RRGGBB"` or `"#RRGGBBAA"`; the last pair is the opacity (`00` clear, `FF` solid).
-- Every value is optional; anything left out keeps the base style's value. Values outside the
-  range below are moved to its nearest end. An unknown key is an error, so a typo shows up in
-  Settings instead of doing nothing.
+- **Snow** (`kind = "snow"`, with `decor = true`): pre-drawn irregular ice crystals of many
+  sizes (uneven arm lengths, bent branches, missing twigs and varied buds) fall from the top of
+  the plate to the bottom in three parallax layers; only snowflakes are drawn (no dust, bokeh or
+  sparkle stars). `layer1` colours the bright near/mid crystals and `layer2` the smaller, dimmer
+  far crystals. A snow theme runs on the **Liquid Glass** recipe: the GPU refracts the real
+  wallpaper at the 16 DIP bezel while the flat face stays clear, so the desktop shows through
+  the plate. `panel_gradient_top/bottom` are applied at only 30 % of their alpha as a faint icy
+  tint, and the snow backdrop's sheen passes are kept faint as well; each icon tile becomes a
+  clear static glass lens (soft rim, inner edge shadow, diagonal sheen and top specular
+  highlight, same footprint as the ordinary tile, no animation). The fall uses
+  `[motion].drift_s` as its clock, so `drift_s = 36` at `fall_speed = 1.0` carries a near flake
+  down the plate about twice per cycle. With motion off or reduced motion the flakes rest as a
+  still arrangement.
 
-### Wallpaper material
+- **Colours** accept `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(r,g,b)` and `rgba(r,g,b,a)`.
+  Omitted colour keys take the default of the theme's scheme (dark or light).
+- **Scheme**: `dark` (default) or `light`. The theme's tokens are authored for its scheme, so
+  they are drawn with that colour mode whatever Windows is set to. `--light` / `--dark` on the
+  command line still force a mode for testing.
+- **Material**: the panel is painted as a top-to-bottom gradient (`panel_gradient_top` to
+  `panel_gradient_bottom`) with a 1 px top inner highlight and an accent hairline under it.
+  `decor = true` turns on the richer pass built from the same tokens: per-icon tiles, an
+  interior wash (only for `kind = "drift"`), falling snow (only for `kind = "snow"`), grain,
+  an edge inner glow that breathes with the fence's focus, and a rim that lights up in the
+  accent while the fence is active.
+- **Motion**: both `enabled` and `respect_reduced_motion` (against Windows' animation setting)
+  must allow it. A breath or drift period below its floor is turned off rather than sped up.
+- **Errors and tolerance**: an unknown key or section is ignored with a log warning, a value of
+  the wrong type falls back to its default with a warning, and an out-of-range number is
+  clamped or turned off with a warning. A file that is not valid TOML, has no `version = 2`, or
+  has no `id` is rejected outright and the built-in style stays in use. A UTF-8 byte order mark
+  is tolerated.
 
-The wallpaper behind each fence is blurred and tinted with these values once, when the
-wallpaper or the theme changes. Liquid Glass then bends the result through its lens.
+## Notes
 
-| Key | Range | What it does |
-|---|---|---|
-| `blur` | 0 to 60 | Blur radius in DIPs. Fluent uses 30, Liquid Glass 0 (clear glass). |
-| `tint` | colour | Colour laid over the wallpaper; its opacity is the strength. |
-| `luminosity` | 0 to 1 | How far the wallpaper's brightness is pulled towards the tint's. |
-| `chroma` | 0 to 1.5 | Colour saturation kept: 0 grey, 1 unchanged, above 1 stronger. |
-| `noise` | 0 to 0.2 | Grain. |
-
-### Liquid Glass lens
-
-| Key | Range | What it does |
-|---|---|---|
-| `refraction` | 0 to 2 | Strength of the bending at the edges, as a multiple of the built-in one. |
-| `rimLight` | 0 to 3 | Brightness of the lit rim, as a multiple of the built-in one. |
-
-### Corners and shadow
-
-| Key | Range | What it does |
-|---|---|---|
-| `cornerRadius` | 0 to 32 | Corner radius in DIPs; 0 gives square corners. Built in, Fluent uses 8 and Liquid Glass 16. |
-| `shadowOpacity` | 0 to 1 | Darkness of the shadow at its edge (built in 0.16 light, 0.30 dark); 0 removes it. |
-| `shadowBlur` | 0 to 24 | Softness of the shadow in DIPs (built in 8 Fluent, 12 Liquid Glass). |
-| `shadowOffset` | 0 to 16 | How far the shadow falls below the fence, in DIPs (built in 4 Fluent, 5 Liquid Glass). |
-
-### Fonts
-
-| Key | Range | What it does |
-|---|---|---|
-| `labelFont` | font name | Item names. Built in, they use the font Windows gives desktop icons. |
-| `labelFontSize` | 8 to 24 | Item name size in DIPs (Windows' default is 12), times Windows' text size setting (Settings › Accessibility › Text size). The grid makes its rows taller or shorter to fit. |
-| `labelFontWeight` | 100 to 900 | 400 regular, 600 semibold, 700 bold. |
-| `titleFont` | font name | Fence titles and tabs (built in Segoe UI Variable). Each fence's 标题字号 option still picks the size. |
-| `titleFontWeight` | 100 to 900 | Built in 600. Resting tabs in a left tab column stay regular. |
-
-A font name is a family name, in English or in the font's own language, such as
-`"Microsoft YaHei UI"`, `"微软雅黑"` or `"Georgia"`; for Segoe UI Variable write
-`"Segoe UI Variable Text"`. A font that is not installed is an error, so a misspelt name shows
-up in Settings. Text the font has no letters for (Chinese in a Latin font, for
-example) is drawn in a fallback font.
-
-### Colours
-
-`accent` replaces the Windows accent colour: selected items, the drop highlight and the tab
-marker take it, with the opacity they normally have. The other keys set one colour each.
-
-| Key | Where it shows |
-|---|---|
-| `glassLayerFill` | The layer over the wallpaper on every fence. |
-| `solidFill` | The plate where no wallpaper shows: without a wallpaper picture, the 更厚实 opacity, a floating Liquid Glass fence. |
-| `layerFill` | The scrollbar track. |
-| `glassRimTop`, `glassRimBottom` | Fluent: the edge and its sheen, at the top and at the bottom. Liquid Glass lights its own rim (see `rimLight`). |
-| `stroke` | The outline of a fence with no wallpaper behind it, and the lines in the details view. |
-| `textPrimary` | Titles and item names. |
-| `textSecondary` | Details, dates and other secondary text. |
-| `textTertiary` | The item count and the text of an empty fence. |
-| `controlStrong` | The scrollbar thumb. |
-| `tabActiveFill` | The active tab. |
-| `subtleHover`, `subtlePressed` | An item or button under the pointer, and while it is pressed. |
-| `selectionFill`, `selectionStroke` | Selected items while the fence is the active window. |
-| `selectionFillInactive`, `selectionStrokeInactive` | Selected items while another window is active. |
-| `focusOuter`, `focusInner` | The keyboard focus ring. |
-| `dropHighlight` | The wash while something is dragged over a fence. |
-
-In Liquid Glass, and on fully transparent fences, the text follows the wallpaper behind each
-fence: over a bright wallpaper it takes the theme's `light` text colours, over a dark one the
-`dark` ones, whatever the colour mode. So set text colours for both modes. 图标名称颜色 白色 and
-黑色 take the theme's `dark` and `light` text colour for item names.
-
-The per-fence options (opacity, tint, title colour) apply on top of the theme as they do on the
-built-in styles.
-
-## A Fluent example
-
-```json
-{
-  "base": "fluent",
-  "accent": "#E8710A",
-  "light": {
-    "tint": "#FFDDB8CC",
-    "luminosity": 0.3,
-    "glassLayerFill": "#FFF0DC59",
-    "textPrimary": "#3B2412",
-    "textSecondary": "#6B4A2E",
-    "tabActiveFill": "#FFFFFFCC",
-    "stroke": "#B4642840"
-  },
-  "dark": {
-    "tint": "#3A2414D9",
-    "glassLayerFill": "#2A180C40",
-    "textPrimary": "#FFF3E6",
-    "textSecondary": "#F2DCC6",
-    "tabActiveFill": "#FFE4C833"
-  }
-}
-```
+- A custom theme defines a Fluent look, except `kind = "snow"` themes, which run on the Liquid
+  Glass material (clear refracted wallpaper); the built-in Liquid Glass style stays available
+  through the 主题风格 tiles.
+- Per-fence options (opacity, tint, title colour) apply on top of the theme as they do on the
+  built-in styles.
+- `scripts/check-theme-colours.py` and `scripts/check-theme-contrast.py` guard the render code
+  and the shipped themes (contrast, saturation, lightness, grain and motion limits).

@@ -1,0 +1,47 @@
+# 墨玄 · 水墨朱砂
+# 宣纸受墨的意象：底近墨黑带一丝暖，朱砂只落在描边与选中，如印章落款。
+
+[meta]
+version = 2
+id = "moxuan-cinnabar"
+name = "墨玄·水墨朱砂"
+scheme = "dark"
+description = "适配 Nodra 0.3.0 及以上。水墨底 + 朱砂点睛，适合中文内容为主的桌面。"
+
+[colors]
+base = "#09090A"
+surface = "#131314"
+surface_elevated = "#1A1A1C"
+surface_hover = "#232326"
+border = "rgba(178, 160, 150, 0.14)"
+border_active = "rgba(198, 74, 58, 0.40)"
+accent = "#C64A3A"
+accent_bright = "#E87464"
+accent_glow = "rgba(198, 74, 58, 0.18)"
+text_primary = "#EDE8E2"
+text_secondary = "#B0A8A0"
+text_disabled = "#786F68"
+icon_stroke = "#C64A3A"
+selection = "rgba(198, 74, 58, 0.22)"
+
+[material]
+panel_gradient_top = "#1D1C1D"
+panel_gradient_bottom = "#121212"
+grain_opacity = 0.035
+top_highlight = "rgba(255, 244, 236, 0.05)"
+shadow = "rgba(0, 0, 0, 0.48)"
+corner_radius_px = 12
+blur_px = 8
+
+[motion]
+enabled = true
+breath_ms = 4800
+shimmer_ms = 650
+drift_s = 45
+max_alpha = 0.16
+respect_reduced_motion = true
+
+[background]
+kind = "ink"
+layer1 = "rgba(198, 74, 58, 0.09)"
+layer2 = "rgba(120, 110, 104, 0.12)"

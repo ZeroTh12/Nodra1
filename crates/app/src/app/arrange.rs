@@ -64,18 +64,27 @@ impl App {
             ViewLayout::List => Some(crate::layout::RowMetrics::list()),
             ViewLayout::Details => Some(crate::layout::RowMetrics::details()),
         };
+        // The hover-name bar is part of the fixed height of the content surface.
+        let bar_h = if self.ctx.behavior.hover_name.get() {
+            pecofence_render::fence_chrome::hover_name_bar_h(self.ctx.chrome.label_line_h()) * scale
+        } else {
+            0.0
+        };
         Some(match rows {
             Some(rm) => GridSteps {
                 cols: None,
                 cells,
                 row: rm.row_h * scale,
-                fixed: title_h + (rm.header_h + rm.pad_y * 2.0) * scale + FIT_SLACK_PX as f32,
+                fixed: title_h
+                    + (rm.header_h + rm.pad_y * 2.0) * scale
+                    + FIT_SLACK_PX as f32
+                    + bar_h,
             },
             None => GridSteps {
                 cols: Some((metrics.cell_w * scale, (metrics.pad_x * 2.0 + rail) * scale)),
                 cells,
                 row: metrics.cell_h * scale,
-                fixed: title_h + metrics.pad_y * 2.0 * scale + FIT_SLACK_PX as f32,
+                fixed: title_h + metrics.pad_y * 2.0 * scale + FIT_SLACK_PX as f32 + bar_h,
             },
         })
     }

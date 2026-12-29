@@ -1,0 +1,599 @@
+/* Seasonal atmosphere: four palettes (each with dark + light variants). The seasonal skin
+   never touches the light/dark decision itself — it only supplies colour, ambience and accent. */
+:root[data-season="spring"] {
+  --season-accent: #f3a6c8;
+  --season-accent-hover: #f7b9d5;
+  --season-on-accent: #2a1420;
+  --ambient-1: #ff8fb8;
+  --ambient-2: #75d19a;
+  --ambient-3: #ffd6a5;
+  --ambient-opacity: 0.42;
+}
+:root[data-season="spring"].light {
+  --season-accent: #b23a67;
+  --season-accent-hover: #9c2f59;
+  --season-on-accent: #ffffff;
+  --ambient-1: #ffb7d0;
+  --ambient-2: #a8e6b8;
+  --ambient-3: #ffe4b8;
+  --ambient-opacity: 0.4;
+}
+:root[data-season="summer"] {
+  --season-accent: #6fd8f2;
+  --season-accent-hover: #86e2f8;
+  --season-on-accent: #04242e;
+  --ambient-1: #44c8ff;
+  --ambient-2: #5fe0c2;
+  --ambient-3: #ffe27a;
+  --ambient-opacity: 0.42;
+}
+:root[data-season="summer"].light {
+  --season-accent: #0c7fa6;
+  --season-accent-hover: #0a6d90;
+  --season-on-accent: #ffffff;
+  --ambient-1: #8fd8ff;
+  --ambient-2: #a8f0dd;
+  --ambient-3: #ffe9a8;
+  --ambient-opacity: 0.4;
+}
+:root[data-season="autumn"] {
+  --season-accent: #f2b25c;
+  --season-accent-hover: #f7c074;
+  --season-on-accent: #2a1804;
+  --ambient-1: #ff9b5c;
+  --ambient-2: #d98348;
+  --ambient-3: #ffd98a;
+  --ambient-opacity: 0.42;
+}
+:root[data-season="autumn"].light {
+  --season-accent: #a94e12;
+  --season-accent-hover: #8f410d;
+  --season-on-accent: #ffffff;
+  --ambient-1: #ffc08a;
+  --ambient-2: #ffb07c;
+  --ambient-3: #ffe2a8;
+  --ambient-opacity: 0.4;
+}
+:root[data-season="winter"] {
+  --season-accent: #a9d4ff;
+  --season-accent-hover: #bfe0ff;
+  --season-on-accent: #0a1a2e;
+  --ambient-1: #86b8ff;
+  --ambient-2: #b9dcff;
+  --ambient-3: #e6f1ff;
+  --ambient-opacity: 0.38;
+}
+:root[data-season="winter"].light {
+  --season-accent: #2f6ea6;
+  --season-accent-hover: #285e8f;
+  --season-on-accent: #ffffff;
+  --ambient-1: #b7d6ff;
+  --ambient-2: #d9ecff;
+  --ambient-3: #ffffff;
+  --ambient-opacity: 0.34;
+}
+
+/* ---------------------------------------------------------------- ambient atmosphere */
+.ambient {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(165deg, var(--sheet) 0%, transparent 62%), var(--wall);
+}
+.ambient::before {
+  content: "";
+  position: absolute;
+  inset: -28%;
+  background:
+    radial-gradient(36% 40% at 18% 14%, var(--ambient-1) 0%, transparent 68%),
+    radial-gradient(34% 38% at 84% 18%, var(--ambient-2) 0%, transparent 66%),
+    radial-gradient(44% 42% at 62% 96%, var(--ambient-3) 0%, transparent 64%);
+  opacity: var(--ambient-opacity);
+  filter: blur(18px) saturate(1.15);
+  transform-origin: 50% 40%;
+  animation: ambient-drift 28s ease-in-out infinite alternate;
+  transition: opacity 0.8s ease;
+}
+.ambient::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(90% 80% at 50% 0%, transparent 40%, rgba(0, 0, 0, 0.18) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 26%);
+  mix-blend-mode: soft-light;
+}
+:root.light .ambient::after {
+  background: radial-gradient(90% 80% at 50% 0%, transparent 45%, rgba(30, 42, 80, 0.07) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.28), transparent 28%);
+}
+.ambient-orb {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  filter: blur(56px);
+  opacity: 0.32;
+  transition: background 0.8s ease, opacity 0.8s ease;
+}
+.ambient-orb.o1 {
+  width: 36vw;
+  height: 36vw;
+  min-width: 220px;
+  min-height: 220px;
+  left: -8vw;
+  top: -10vw;
+  background: radial-gradient(circle at 35% 35%, var(--ambient-1), transparent 68%);
+  animation: orb-float-a 24s ease-in-out infinite alternate;
+}
+.ambient-orb.o2 {
+  width: 30vw;
+  height: 30vw;
+  min-width: 190px;
+  min-height: 190px;
+  right: -8vw;
+  top: 6vh;
+  background: radial-gradient(circle at 45% 40%, var(--ambient-2), transparent 68%);
+  animation: orb-float-b 30s ease-in-out infinite alternate;
+}
+.ambient-orb.o3 {
+  width: 42vw;
+  height: 42vw;
+  min-width: 240px;
+  min-height: 240px;
+  left: 34vw;
+  bottom: -20vw;
+  background: radial-gradient(circle at 50% 40%, var(--ambient-3), transparent 68%);
+  opacity: 0.24;
+  animation: orb-float-c 34s ease-in-out infinite alternate;
+}
+:root.light .ambient-orb {
+  opacity: 0.26;
+}
+:root.season-shift .ambient {
+  animation: season-fade 0.8s ease both;
+}
+:root.season-shift .ambient-orb {
+  animation-play-state: running;
+}
+
+.app {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---------------------------------------------------------------- glass chrome */
+nav {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+  border-right: 1px solid var(--line);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
+  transition: background-color 0.3s ease;
+}
+:root.light nav {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.56), rgba(255, 255, 255, 0.3));
+}
+.brand {
+  position: relative;
+}
+.brand-mark {
+  border-radius: 28%;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  transition: transform 0.4s cubic-bezier(0.2, 0.9, 0.25, 1.2), box-shadow 0.4s ease;
+}
+.brand:hover .brand-mark {
+  transform: rotate(-4deg) scale(1.04);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3), 0 0 22px var(--accent);
+}
+.brand-name {
+  font-size: 16px;
+  letter-spacing: 0.01em;
+}
+nav a {
+  border-radius: 10px;
+  transition: background-color 0.2s ease, color 0.2s ease, transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+nav a:hover {
+  background: var(--subtle);
+}
+nav a.sel {
+  background: linear-gradient(100deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.04));
+  color: var(--text);
+}
+:root.light nav a.sel {
+  background: linear-gradient(100deg, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.5));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 6px 18px rgba(30, 42, 80, 0.08);
+}
+nav a.sel::before {
+  content: none;
+}
+nav a.sel .ic {
+  color: var(--accent);
+  filter: drop-shadow(0 0 8px var(--accent));
+  transition: color 0.25s ease, filter 0.25s ease;
+}
+.nav-indicator {
+  position: absolute;
+  left: 5px;
+  top: 0;
+  width: 3px;
+  height: 36px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, var(--accent), var(--accent-hover));
+  box-shadow: 0 0 12px var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.32s cubic-bezier(0.22, 0.9, 0.24, 1), height 0.32s cubic-bezier(0.22, 0.9, 0.24, 1),
+    opacity 0.2s ease;
+  z-index: 2;
+}
+.nav-footer {
+  color: var(--text3);
+}
+
+/* ---------------------------------------------------------------- header + cards */
+.page-header {
+  margin: 6px 2px 20px;
+}
+h2 {
+  font-size: 30px;
+  line-height: 38px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  background: linear-gradient(100deg, var(--text) 30%, color-mix(in srgb, var(--text) 70%, var(--accent)) 120%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+:root.light h2 {
+  background: linear-gradient(100deg, var(--text) 30%, #3a4a6a 120%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+h3 {
+  margin: 26px 2px 10px;
+  color: var(--text2);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.card {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.015)), var(--card);
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--r-card);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 8px 24px rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.25);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.25);
+  transition: background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease,
+    transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+:root.light .card {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.56)), var(--card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 10px 26px rgba(30, 42, 80, 0.08);
+}
+.card:hover {
+  border-color: color-mix(in srgb, var(--card-stroke) 55%, var(--accent) 45%);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 30px rgba(0, 0, 0, 0.16);
+}
+:root.light .card:hover {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 30px rgba(30, 42, 80, 0.12);
+}
+.group-surface {
+  background: var(--group);
+  border: 1px solid var(--line);
+  border-radius: calc(var(--r-card) + 4px);
+  padding: 6px;
+  gap: 6px;
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.6));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.6));
+}
+.group > .card,
+.rows > .card {
+  border-radius: 10px;
+}
+.group > :first-child {
+  border-top-left-radius: var(--r-card);
+  border-top-right-radius: var(--r-card);
+}
+.group > .card:last-child,
+.rows > .card:last-child {
+  border-bottom-left-radius: var(--r-card);
+  border-bottom-right-radius: var(--r-card);
+}
+.card .l > .ic {
+  color: var(--accent);
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 45%, transparent));
+  transition: color 0.25s ease, filter 0.25s ease;
+}
+.card .t {
+  font-weight: 550;
+  letter-spacing: 0.005em;
+}
+.card .s {
+  color: var(--text2);
+}
+
+/* ---------------------------------------------------------------- controls */
+select,
+button,
+input[type="text"],
+input[type="time"],
+input[type="number"],
+input[type="email"],
+textarea {
+  border-radius: var(--r-control);
+  background: var(--control);
+  border: 1px solid var(--control-stroke);
+  border-bottom-color: var(--control-stroke-bottom);
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease,
+    transform 0.12s ease;
+}
+select:hover,
+button:hover,
+.tile:hover {
+  background-color: var(--control-hover);
+}
+button:not(.iconbtn):not(.swatch):not(.theme-chip):not(.hotkey-box):hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.14);
+}
+button:not(.iconbtn):not(.swatch):not(.theme-chip):not(.hotkey-box):active {
+  transform: translateY(0);
+}
+button.accent,
+button[aria-pressed="true"] {
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  color: var(--on-accent);
+  border-color: transparent;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+select:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+input[type="text"]:focus,
+input[type="time"]:focus,
+input[type="number"]:focus,
+input[type="email"]:focus,
+textarea:focus {
+  border-bottom: 2px solid var(--accent);
+  background-color: var(--card-solid);
+}
+.toggle.on {
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  border-color: transparent;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.toggle::after {
+  transition: transform 0.22s cubic-bezier(0.2, 0.9, 0.25, 1.2), left 0.18s ease, top 0.18s ease,
+    width 0.18s ease, height 0.18s ease, background-color 0.18s ease;
+}
+.tile {
+  border-radius: 12px;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease,
+    transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.16);
+}
+.tile:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 10px 24px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.tile .shot {
+  border-radius: 8px;
+}
+.theme-chip {
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease,
+    box-shadow 0.18s ease, transform 0.16s ease;
+}
+.theme-chip:hover {
+  transform: translateY(-1px);
+}
+.theme-chip[aria-checked="true"] {
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  border-color: transparent;
+  color: var(--on-accent);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.swatch[aria-checked="true"] {
+  box-shadow: 0 0 0 2px var(--card-solid), 0 0 0 4px var(--focus), 0 0 16px var(--accent);
+}
+.hotkey-box kbd {
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  color: var(--on-accent);
+}
+
+/* ---------------------------------------------------------------- rules / lists / toast */
+.card.rule {
+  min-height: 56px;
+  height: auto;
+  padding: 8px 12px 8px 16px;
+  margin-bottom: 0;
+  border-radius: 10px;
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015)), var(--card);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.card.rule:hover {
+  transform: none;
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+#ruleList .rule::before {
+  color: var(--accent);
+  font-weight: 650;
+}
+#ruleList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+details.card > summary:hover {
+  background: var(--subtle);
+}
+details.card[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+.infobar {
+  border-radius: 14px;
+  background: var(--ok-bg);
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: var(--shadow);
+}
+.infobar .ic::before {
+  content: "\E73E";
+  font-size: 16px;
+  color: var(--ok);
+}
+.infobar.error {
+  background: var(--error-bg);
+}
+.infobar.error .ic::before {
+  content: "\E783";
+  color: var(--error);
+}
+.card .s.error {
+  color: var(--error);
+}
+.card .s.caution {
+  color: var(--caution);
+}
+.fb-note {
+  border-radius: var(--r-card);
+  background: var(--caution-bg);
+  border: 1px solid var(--card-stroke);
+}
+.about-head {
+  padding: 8px 2px 22px;
+}
+.about-head .brand-mark {
+  border-radius: 26%;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+.about-head .name {
+  letter-spacing: -0.01em;
+}
+#ver {
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: var(--control);
+}
+code {
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: var(--control);
+}
+
+/* ---------------------------------------------------------------- page + item motion */
+.page.on {
+  animation: page-in 0.26s cubic-bezier(0.16, 0.84, 0.28, 1);
+}
+.page.on .card,
+.page.on .group-surface {
+  animation: rise-in 0.34s cubic-bezier(0.16, 0.84, 0.28, 1) both;
+}
+.page.on .card:nth-child(2) { animation-delay: 0.015s; }
+.page.on .card:nth-child(3) { animation-delay: 0.03s; }
+.page.on .card:nth-child(4) { animation-delay: 0.045s; }
+.page.on .card:nth-child(5) { animation-delay: 0.06s; }
+.page.on .card:nth-child(n + 6) { animation-delay: 0.075s; }
+.card.rule {
+  animation: none !important;
+}
+
+@keyframes ambient-drift {
+  0% {
+    transform: translate3d(-1.5%, -1%, 0) rotate(0deg) scale(1.02);
+  }
+  100% {
+    transform: translate3d(1.5%, 1.5%, 0) rotate(2deg) scale(1.06);
+  }
+}
+@keyframes orb-float-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(4vw, 3vh, 0) scale(1.08); }
+}
+@keyframes orb-float-b {
+  from { transform: translate3d(0, 0, 0) scale(1.05); }
+  to { transform: translate3d(-3vw, 4vh, 0) scale(0.96); }
+}
+@keyframes orb-float-c {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-4vw, -3vh, 0) scale(1.1); }
+}
+@keyframes season-fade {
+  0% { opacity: 0.35; }
+  100% { opacity: 1; }
+}
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* `reduced` effects: no blur, no ambient motion, no large transitions (old-machine tier). */
+:root[data-effects="reduced"] *,
+:root[data-effects="reduced"] *::before,
+:root[data-effects="reduced"] *::after {
+  animation-duration: 0.001s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001s !important;
+  scroll-behavior: auto !important;
+}
+:root[data-effects="reduced"] nav,
+:root[data-effects="reduced"] .card,
+:root[data-effects="reduced"] .group-surface,
+:root[data-effects="reduced"] .infobar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:root[data-effects="reduced"] .ambient::before,
+:root[data-effects="reduced"] .ambient-orb {
+  filter: none !important;
+  animation: none !important;
+}
+:root[data-effects="reduced"] .ambient-orb {
+  opacity: 0.12;
+}
+:root[data-effects="reduced"] .page.on .card,
+:root[data-effects="reduced"] .page.on .group-surface {
+  animation: none !important;
+}
+:root[data-effects="reduced"] .card:hover,
+:root[data-effects="reduced"] .tile:hover,
+:root[data-effects="reduced"] button:hover {
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  ::details-content {
+    transition: none !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  nav,
+  .card,
+  .group-surface {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

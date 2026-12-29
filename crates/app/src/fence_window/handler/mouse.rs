@@ -42,7 +42,10 @@ pub(super) fn on_mouseleave(
     // cursor is still inside our RECT (see WM_NCMOUSELEAVE).
     let pt = window::cursor_pos();
     let inside = desktop::root_ancestor(desktop::window_from_point(pt.x, pt.y)) == hwnd;
-    tracing::info!(inside, ?pt, "edge_hide: WM_MOUSELEAVE called");
+    // DEBUG not INFO: WM_MOUSELEAVE fires on every pointer exit; at INFO each event formats
+    // `pt` and takes the logging writer's mutex, which shows up as log noise and avoidable
+    // main-thread work on a mouse-heavy desktop.
+    tracing::debug!(inside, ?pt, "edge_hide: WM_MOUSELEAVE called");
     if !inside {
         // A peek armed over the chevron / a tab must not open once the
         // pointer has left the fence.
@@ -61,7 +64,7 @@ pub(super) fn on_mouseleave(
             // 贴边隐藏：鼠标离开贴边栅栏 → 选边 + 启延迟定时器。需要设置开启。
             let enabled = h.behavior.edge_hide_enabled.get();
             let menu_open = h.menu_open.get();
-            tracing::info!(enabled, menu_open, "edge_hide: WM_MOUSELEAVE fired");
+            tracing::debug!(enabled, menu_open, "edge_hide: WM_MOUSELEAVE fired");
             // 菜单打开期间（右键上下文菜单的模态 TrackPopupMenuEx 循环）绝不滑出：
             // 否则菜单 owner 窗口被移走后点不到"重命名"，右键即卡死崩溃。
             if enabled && !menu_open {

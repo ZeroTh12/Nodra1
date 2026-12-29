@@ -1,0 +1,316 @@
+  /* Shared Han characters must come from the font of the page language, not the first CJK
+     font that happens to contain them. */
+  :root:lang(zh-TW) { --font-cjk: "Microsoft JhengHei UI", "Microsoft JhengHei"; }
+  :root:lang(ja) { --font-cjk: "Yu Gothic UI", "Meiryo UI"; word-break: auto-phrase; }
+  :root:lang(ko) { --font-cjk: "Malgun Gothic"; }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; color: var(--text); background: transparent;
+    font: 14px/20px "Segoe UI Variable Text", "Segoe UI", var(--font-cjk), sans-serif; user-select: none; }
+  html.no-mica body { background: var(--sheet); }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button, select, .toggle, .tile, summary { cursor: pointer; }
+  button:disabled, select:disabled { cursor: default; }
+  button, a, select, input, .tile, summary { transition: background-color .15s, border-color .15s, color .15s; }
+  /* The host state lands after the first style pass; switches must not slide into it. */
+  :root:not(.ready) *, :root:not(.ready) *::before, :root:not(.ready) *::after { transition: none !important; }
+  .ic { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-weight: 400; font-style: normal; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-control); }
+  .app { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; }
+
+  nav { padding: 12px 8px 16px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 8px 12px 20px; }
+  /* The brand mark is a CSS background on a styled element (one base64 copy for both places
+     instead of two 15.5 KB copies). `role="img"` keeps the accessible name an <img> would carry. */
+  .brand-mark { display: block; width: 24px; height: 24px; flex: none; border-radius: 22%;
+    background: var(--brand-image) center/contain no-repeat; }
+  .brand-name { font-size: 15px; line-height: 20px; font-weight: 600; }
+  nav a { display: flex; align-items: center; gap: 16px; min-height: 36px; padding: 8px 12px; border-radius: var(--r-control); color: var(--text); text-decoration: none; position: relative; }
+  nav a .ic { font-size: 16px; width: 16px; flex: none; text-align: center; }
+  nav a:hover, nav a.sel { background: var(--subtle); }
+  nav a:active { background: var(--subtle-pressed); color: var(--text2); }
+  nav a.sel::before { content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 16px; margin-top: -8px; border-radius: 2px; background: var(--accent); }
+  .nav-footer { margin-top: auto; padding: 16px 12px 0; color: var(--text3); font-size: 12px; line-height: 16px; }
+  .nav-footer p { margin: 0; }
+
+  main { min-width: 0; padding: 24px 40px 40px 32px; overflow-y: auto; scrollbar-gutter: stable; }
+  main > section { max-width: 1000px; margin: 0 auto; }
+  main::-webkit-scrollbar { width: 12px; }
+  main::-webkit-scrollbar-thumb { min-height: 40px; background-color: var(--scroll-thumb); border: 4px solid transparent; background-clip: padding-box; border-radius: 6px; }
+  main:hover::-webkit-scrollbar-thumb { border-width: 3px; }
+  main::-webkit-scrollbar-thumb:hover { background-color: var(--control-strong); }
+  .page { display: none; } .page.on { display: block; animation: page-in .2s cubic-bezier(.1, .9, .2, 1); anchor-name: --page; }
+  @keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .page-header { margin: 4px 2px 16px; }
+  h2 { font: 600 28px/36px "Segoe UI Variable Display", "Segoe UI", var(--font-cjk), sans-serif; margin: 0; }
+  h3 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 24px 2px 8px; }
+  .page-header + h3 { margin-top: 8px; }
+
+  /* Settings cards (Windows 11 SettingsCard anatomy). */
+  .card { min-height: var(--h-row); padding: 12px 16px; border-radius: var(--r-card); background: var(--card); border: 1px solid var(--card-stroke); margin-bottom: 4px;
+    box-shadow: inset 0 1px 0 var(--glass-highlight);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+  .card .l { display: flex; align-items: center; gap: 20px; flex: 1 1 240px; min-width: 0; }
+  .card .l > div { min-width: 0; }
+  .card .l > .ic { font-size: 20px; width: 20px; line-height: 20px; flex: none; text-align: center; color: var(--text); }
+  .card .t { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+  .card .s { color: var(--text2); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+  .card .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; }
+  /* Controls that wrap under a long description stay on the right, as in Windows Settings. */
+  .card:not(.stack) > :not(.l):not(.s) { margin-left: auto; }
+  .card.disabled .t, .card.disabled .s { color: var(--text-disabled); }
+  /* A master setting and the rows that only matter while it is on share one surface. */
+  .group { display: flex; flex-direction: column; gap: 1px; margin-bottom: 4px; }
+  .group > .card, .rows > .card { margin: 0; border-radius: 0; }
+  .group > :first-child { border-top-left-radius: var(--r-card); border-top-right-radius: var(--r-card); }
+  .group > .card:last-child, .rows > .card:last-child { border-bottom-left-radius: var(--r-card); border-bottom-right-radius: var(--r-card); }
+  .rows { display: flex; flex-direction: column; gap: 1px; }
+  /* sheet -> group -> card: one surface per section keeps dense toggle rows scannable. */
+  .group-surface {
+    background: var(--group);
+    border-radius: var(--r-card);
+    padding: 4px;
+    margin-bottom: 16px;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .group-surface + h3,
+  .group-surface + .group-surface { margin-top: 8px; }
+  .card.child, .rows > .card { min-height: var(--h-row); padding-left: 56px; }
+  .stack { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 12px; }
+  .stack > .l { flex: none; }
+
+  .switch { display: flex; align-items: center; gap: 12px; flex: none; }
+  .switch-label { order: -1; display: grid; justify-items: end; color: var(--text); }
+  .switch-label > span { grid-area: 1 / 1; }
+  .toggle.on ~ .switch-label .off-t, .toggle:not(.on) ~ .switch-label .on-t { visibility: hidden; }
+  .toggle { width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--control-strong); position: relative; background: var(--control-alt); flex: none; transition: background-color .15s, border-color .15s; }
+  .toggle::after { content: ""; position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 7px; background: var(--text2);
+    transition: transform .15s cubic-bezier(.2, 0, 0, 1), left .15s, top .15s, width .15s, height .15s; }
+  .toggle:hover { background: var(--control-alt-hover); }
+  .toggle.on { background: var(--accent); border-color: var(--accent); }
+  .toggle.on::after { transform: translateX(20px); background: var(--on-accent); }
+  /* As in WinUI, the knob grows on hover and stretches towards the centre while pressed. */
+  .toggle:not([aria-disabled=true]):hover::after { left: 2px; top: 2px; width: 14px; height: 14px; }
+  .toggle:not([aria-disabled=true]):active::after { width: 17px; }
+  .toggle.on:not([aria-disabled=true]):active::after { transform: translateX(17px); }
+  .toggle.on:hover { background: var(--accent-hover); }
+  .disabled .toggle, .disabled .toggle:hover { cursor: default; background: transparent; border-color: var(--text-disabled); }
+  .disabled .toggle::after { background: var(--text-disabled); }
+  .disabled .switch-label { color: var(--text-disabled); }
+
+  input[type=time], input[type=text], input[type=number], input[type=email], select, button { height: 32px; border-radius: var(--r-control); background: var(--control);
+    border: 1px solid var(--control-stroke); border-bottom-color: var(--control-stroke-bottom); font-size: 14px; max-width: 100%; }
+  select { appearance: none; padding: 0 32px 0 11px; min-width: 160px; background-image: var(--chevron); background-repeat: no-repeat; background-position: right 10px center; }
+  select:hover, button:hover { background-color: var(--control-hover); }
+  select option { background: var(--card); color: var(--text); }
+  input[type=text], input[type=time], input[type=number], input[type=email] { padding: 0 11px; min-width: 160px; user-select: text; }
+  textarea { display: block; min-height: 96px; height: 96px; padding: 6px 11px; resize: vertical; border-radius: var(--r-control); background: var(--control);
+    border: 1px solid var(--control-stroke); border-bottom-color: var(--control-stroke-bottom); font-size: 14px; line-height: 20px; user-select: text; }
+  input[type=text]:focus, input[type=time]:focus, input[type=number]:focus, input[type=email]:focus, textarea:focus { border-bottom: 2px solid var(--accent); background-color: var(--card); }
+  input::placeholder { color: var(--text3); }
+  /* Slider row (栅栏间距): a continuous 0–64 px value instead of a 7-bucket select. The
+     <select> stays in the DOM as the single data source so `bindAll` and the host round-trip
+     keep working; the range only mirrors it. `accent-color` is supported by every WebView2
+     runtime this app can meet and gives the native Fluent thumb for free. */
+  .slider-row { display: flex; align-items: center; gap: var(--sp-m); min-width: 240px; }
+  .slider-row input[type=range] { flex: 1 1 auto; min-width: 120px; height: 32px; background: transparent; accent-color: var(--accent); }
+  .slider-row output { min-width: 52px; text-align: right; font-size: 14px; line-height: 20px; color: var(--text2);
+    font-variant-numeric: tabular-nums; }
+  .slider-row input[type=range]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-control); }
+  button { padding: 0 12px; min-width: 96px; }
+  button:active, select:active { background-color: var(--control-pressed); color: var(--text2); }
+  button:disabled, select:disabled { color: var(--text-disabled); background-color: var(--control-disabled); border-color: var(--control-stroke); }
+  button.accent { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  button.accent:hover { background: var(--accent-hover); }
+  .iconbtn { width: 32px; min-width: 0; padding: 0; background: transparent; border-color: transparent; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 16px; }
+  .iconbtn:hover { background: var(--subtle); }
+  .iconbtn:disabled { background: transparent; border-color: transparent; }
+  .iconbtn[data-act=del]:hover { color: var(--error); background: var(--error-bg); }
+
+  /* Peek shortcut: key caps in a box that records the next combination (styled as a focused
+     text box meanwhile); the quick choices are toggle buttons. */
+  .hotkey-edit { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 16px; max-width: 100%; }
+  .hotkey-box { display: inline-flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 200px; padding: 0 10px 0 4px; }
+  .hotkey-box .keys { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+  .hotkey-box kbd { font: 600 12px/22px "Segoe UI Variable Text", "Segoe UI", var(--font-cjk), sans-serif; min-width: 26px; padding: 0 7px; border-radius: 3px; text-align: center; color: var(--on-accent); background: var(--accent); }
+  .hotkey-box .prompt { padding: 0 7px; color: var(--text3); }
+  .hotkey-box .ic { font-size: 14px; color: var(--text2); }
+  .hotkey-box.recording, .hotkey-box.recording:hover { background-color: var(--card); border-bottom: 2px solid var(--accent); }
+  .hotkey-box.recording .ic { visibility: hidden; }
+  .hotkey-box:disabled kbd { color: var(--text-disabled); background: var(--control-disabled); outline: 1px solid var(--control-stroke); }
+  .hotkey-win { display: flex; align-items: center; gap: 8px; }
+  .hotkey-win input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  .disabled .hotkey-win { color: var(--text-disabled); }
+  .card .s.error { color: var(--error); } .card .s.caution { color: var(--caution); }
+  button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  button[aria-pressed=true]:hover { background: var(--accent-hover); }
+  button[aria-pressed=true]:disabled { background: var(--control-disabled); color: var(--text-disabled); border-color: var(--control-stroke); }
+
+  /* Theme style tiles double as the live preview of the icon settings below them. */
+  .style-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; padding-left: 40px; }
+  .tile { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 8px 8px 10px; border-radius: 6px;
+    border: 1px solid var(--control-stroke); background: var(--control); }
+  .tile:hover { background: var(--control-hover); }
+  .tile:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .tile:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .tile input { position: absolute; opacity: 0; pointer-events: none; }
+  .tile .cap { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
+  .tile .cap::before { content: ""; width: 16px; height: 16px; flex: none; border-radius: 50%; border: 1px solid var(--control-strong); background: var(--control-alt); transition: border-width .12s; }
+  .tile:has(input:checked) .cap::before { border: 5px solid var(--accent); background: var(--on-accent); }
+  .shot { position: relative; height: 112px; border-radius: 4px; overflow: hidden; display: grid; place-items: center;
+    background: repeating-linear-gradient(0deg, transparent 0 23px, #ffffff0d 23px 24px), repeating-linear-gradient(90deg, transparent 0 23px, #ffffff0d 23px 24px), var(--wall); }
+  .mini-fence { position: relative; width: 74%; max-width: 230px; overflow: hidden; display: flex; flex-direction: column; }
+  /* Pre-baked glass: translucent panel + static highlight, no per-frame backdrop sampling. */
+  .tile-fluent .mini-fence { border-radius: 8px; background: var(--mini-panel);
+    background-image: linear-gradient(160deg, var(--glass-panel), transparent 60%);
+    border: 1px solid var(--mini-stroke); box-shadow: 0 8px 16px #0000003d; }
+  .tile-glass .mini-fence { border-radius: 16px; box-shadow: 0 12px 22px -8px #15162250, 0 3px 6px -2px #15162224; }
+  .tile-glass .mini-fence::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
+    padding: 1px; background: linear-gradient(145deg, #fffffff5, #ffffff25 36%, #53566338 58%, #ffffffcc 88%);
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude; }
+  .tile-glass .mini-fence::after { content: ""; position: absolute; inset: 1px; border-radius: inherit; pointer-events: none; z-index: 2;
+    background: radial-gradient(ellipse at var(--glass-light-x, 25%) 0, #ffffff10, transparent 55%);
+    box-shadow: inset 1px 2px 3px #ffffff50, inset -1px -2px 4px #383a471c, inset 0 -1px 1px #ffffff70; }
+  .preview-glass { position: absolute; inset: -20px; background: var(--glass-panel); pointer-events: none; }
+  .preview-title { position: relative; z-index: 1; padding: 7px 12px 0; font-size: 12px; line-height: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: var(--preview-title-align, left); }
+  .tile-glass .preview-title { text-shadow: var(--glass-label-shadow); }
+  .mini-items { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 8px 12px 10px; min-height: 52px; }
+  .file-icon { width: var(--preview-icon-size, 26px); height: var(--preview-icon-size, 26px); position: relative; display: grid; place-items: center; border-radius: 5px; font-size: 13px; flex: none;
+    color: #eef7ff; background: #749cca; box-shadow: inset 0 1px 0 #ffffff5c, 0 3px 6px #00000012; transition: width .2s, height .2s, opacity .2s; }
+  .file-icon.folder { background: #d1ac65; } .file-icon.sheet { background: #689d88; }
+  .file-icon::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--preview-tint, transparent); opacity: var(--preview-tint-strength, .6); mix-blend-mode: color; }
+  #desktopPreview.chameleon .file-icon { filter: saturate(.35); opacity: .65; }
+
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+  .swatch { width: 28px; height: 28px; min-width: 0; padding: 0; border-radius: 50%; position: relative; background: var(--swatch); border: 1px solid #00000026; }
+  .swatch:hover { background: var(--swatch); filter: brightness(1.08); }
+  .swatch.none { background: var(--control); border-color: var(--control-strong); }
+  .swatch.none::after { content: ""; position: absolute; left: 50%; top: 4px; bottom: 4px; width: 1.5px; margin-left: -.75px; background: var(--text2); transform: rotate(45deg); }
+  .swatch[aria-checked=true] { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--focus); }
+
+  /* 自定义主题: the theme files of the themes folder as a gallery of chips (the hidden <select>
+     behind them carries the value), with its own small actions row. */
+  .theme-card { gap: 10px; }
+  .theme-gallery { display: flex; flex-wrap: wrap; gap: 8px; }
+  .theme-chip { min-width: 0; height: auto; padding: 6px 14px 6px 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 8px;
+    background: var(--control); border: 1px solid var(--control-stroke); color: var(--text); transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s; }
+  .theme-chip:hover { background: var(--control-hover); }
+  .theme-chip .sq { width: 14px; height: 14px; border-radius: 4px; flex: none; border: 1px solid var(--control-strong);
+    background: linear-gradient(135deg, var(--accent) 0 45%, transparent 45%), var(--control-alt); opacity: .8; }
+  .theme-chip .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+  .theme-chip[aria-checked=true] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); box-shadow: 0 2px 6px #0000001f; }
+  .theme-chip[aria-checked=true] .sq { border-color: transparent; background: var(--on-accent); opacity: .85; }
+  .theme-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .theme-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .theme-actions button { display: inline-flex; align-items: center; gap: 6px; }
+  .theme-actions button .ic { font-size: 14px; }
+
+  /* Rules page. */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 40px; }
+  .chip { min-width: 0; padding: 0 12px 0 10px; border-radius: 16px; display: inline-flex; align-items: center; gap: 8px; }
+  .chip .ic { font-size: 16px; }
+  .card.rule { flex-wrap: nowrap; }
+  #ruleList { counter-reset: rule; }
+  #ruleList .rule { min-height: 60px; padding: 10px 12px 10px 16px; gap: 16px; }
+  #ruleList .rule::before { counter-increment: rule; content: counter(rule); flex: none; width: 20px; text-align: center; color: var(--text3); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .rule .row { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  .rule .row > .text { flex: 1 1 180px; min-width: 0; }
+  .rule .conds { color: var(--text2); font-size: 12px; line-height: 16px; margin-top: 2px; overflow-wrap: anywhere; }
+  .rule .actions { display: flex; flex: none; gap: 4px; align-items: center; }
+  .rule .actions .toggle { margin: 0 6px; }
+  .rule.disabled .t, .rule.disabled .conds { color: var(--text-disabled); }
+  details.card { display: block; padding: 0; interpolate-size: allow-keywords; }
+  details.card > summary { display: flex; align-items: center; gap: 16px; min-height: 66px; padding: 12px 16px; list-style: none; border-radius: inherit; }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card > summary:hover { background: var(--subtle); }
+  details.card > summary .chev { font-size: 12px; color: var(--text2); transition: transform .15s; }
+  details.card[open] > summary { border-bottom: 1px solid var(--line); border-radius: var(--r-card) var(--r-card) 0 0; }
+  details.card[open] > summary .chev { transform: rotate(180deg); }
+  /* WinUI Expander motion: opens over 333 ms decelerating, closes over 167 ms accelerating.
+     Only closing delays content-visibility; opening shows the fields at once so they can take focus. */
+  details.card::details-content { block-size: 0; overflow-y: clip; transition: block-size .167s cubic-bezier(1, 1, 0, 1), content-visibility .167s allow-discrete; }
+  details.card[open]::details-content { block-size: auto; transition: block-size .333s cubic-bezier(0, 0, 0, 1); }
+  .newrule { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px 16px 0 56px; }
+  .newrule label { display: flex; min-width: 0; flex-direction: column; gap: 6px; color: var(--text2); font-size: 12px; line-height: 16px; }
+  .newrule > label > input, .newrule > label > select { width: 100%; min-width: 0; color: var(--text); }
+  .newrule-foot { display: flex; justify-content: flex-end; padding: 16px; }
+  .cats { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  .cats label { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 14px; line-height: 20px; }
+  .cats input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  .cats input[type=text] { width: 104px; } .cats input[type=time] { min-width: 128px; }
+  .cats .s { color: var(--text2); font-size: 12px; }
+
+  /* Fences page: the fence picker frames the page instead of posing as a setting. */
+  .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 2px 6px; }
+  .picker select { min-width: 260px; }
+  .fence-dot { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1px solid var(--control-strong); }
+  .picker-count { margin-left: auto; color: var(--text3); font-size: 12px; }
+  .picker-note { margin: 0 2px 20px; color: var(--text2); font-size: 12px; line-height: 16px; }
+
+  /* Feedback form (on 关于). */
+  .page-lede { margin: -4px 2px 16px; color: var(--text2); }
+  .fb-note { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; margin-bottom: 4px; border-radius: var(--r-card); background: var(--caution-bg); border: 1px solid var(--card-stroke); }
+  .fb-note .ic { color: var(--caution); font-size: 16px; line-height: 20px; }
+  .fb-note[hidden], .fb-preview-box[hidden], .card[hidden] { display: none; }
+  .fb-form { gap: 12px; }
+  .fb-kinds { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-left: 40px; }
+  .fb-kinds label { display: flex; align-items: center; gap: 8px; }
+  .fb-kinds input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  .fb-field { display: flex; flex-direction: column; gap: 6px; padding-left: 40px; color: var(--text2); font-size: 12px; line-height: 16px; }
+  .fb-field > textarea, .fb-field > input { width: 100%; min-width: 0; color: var(--text); }
+  .fb-count { align-self: flex-end; color: var(--text3); font-variant-numeric: tabular-nums; }
+  .fb-preview { margin: 0; padding: 12px 16px 16px 56px; max-height: 280px; overflow: auto; white-space: pre-wrap; font: 12px/16px "Cascadia Mono", Consolas, monospace; color: var(--text2); user-select: text; }
+  .fb-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin: 16px 2px 0; }
+  .fb-foot .s { color: var(--text2); font-size: 12px; line-height: 16px; }
+  #fbSend { min-width: 120px; } #fbSend .busy, #fbSend.sending .idle { display: none; } #fbSend.sending .busy { display: inline; }
+  .about-head { display: flex; align-items: center; gap: 20px; padding: 4px 2px 20px; }
+  .about-head .brand-mark { width: 56px; height: 56px; }
+  .about-head .name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 20px; line-height: 28px; font-weight: 600; }
+  .about-head .s { color: var(--text2); font-size: 12px; line-height: 16px; margin-top: 2px; }
+  #ver { font-size: 12px; line-height: 18px; font-weight: 400; color: var(--text2); border: 1px solid var(--control-stroke); padding: 0 6px; border-radius: 4px; }
+  code { font: 12px/16px "Cascadia Mono", Consolas, monospace; color: var(--text2); overflow-wrap: anywhere; user-select: text; }
+
+  /* Centred over the content column (the visible page), not the whole window. */
+  .infobar { position: fixed; z-index: 5; left: 16px; right: 16px; left: anchor(--page left, 16px); right: anchor(--page right, 16px); width: fit-content; margin: 0 auto; bottom: 24px; transform: translateY(8px); min-height: 48px; border-radius: var(--r-card); background: var(--ok-bg); border: 1px solid var(--card-stroke); box-shadow: var(--shadow);
+    padding: 13px 16px; overflow-wrap: anywhere; display: flex; gap: 12px; align-items: center; opacity: 0; transition: opacity .18s, transform .18s; pointer-events: none; }
+  .infobar .ic::before { content: "\E73E"; font-size: 16px; color: var(--ok); }
+  .infobar.on { opacity: 1; transform: none; }
+  .infobar.error { background: var(--error-bg); } .infobar.error .ic::before { content: "\E783"; color: var(--error); }
+
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 200px minmax(0, 1fr); } main { padding: 20px 24px 32px 20px; }
+  }
+  @media (max-width: 740px) {
+    .app { grid-template-columns: 172px minmax(0, 1fr); }
+    nav a { gap: 12px; padding: 8px 10px; } .brand { padding-left: 10px; }
+    .newrule { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 540px) {
+    .app { grid-template-columns: 56px minmax(0, 1fr); } nav { padding: 12px 6px; }
+    .brand { justify-content: center; padding: 8px 0 16px; }
+    .brand-name, .nav-text, .nav-footer { display: none; } nav a { justify-content: center; padding: 8px 0; }
+    main { padding: 16px 12px 24px; } .card { padding: 12px; } .card.child, .rows > .card { padding-left: 12px; }
+    .style-tiles, .chips, .fb-kinds, .fb-field { padding-left: 0; } .newrule, .fb-preview { padding-left: 12px; }
+    .about-head { gap: 14px; } .about-head .brand-mark { width: 44px; height: 44px; }
+  }
+  /* Liquid Glass keeps the Fluent sheet (an opaque window has nothing to refract); only the
+     rounder geometry and a top highlight echo the material. */
+  :root.liquid-glass { --r-card: 8px; --r-control: 6px; --glass-highlight: #ffffff12; }
+  :root.liquid-glass.light { --glass-highlight: #ffffffe6; }
+  @media (prefers-reduced-transparency: reduce) {
+    .tile .mini-fence { background: var(--card); }
+    .preview-glass { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } ::details-content { transition: none !important; } }
+  @media (forced-colors: active) {
+    .card { border-color: CanvasText; }
+    .toggle, .swatch { forced-color-adjust: none; }
+    .toggle { border-color: ButtonText; background: Canvas; } .toggle::after { background: ButtonText; }
+    .toggle.on { background: Highlight; border-color: Highlight; } .toggle.on::after { background: HighlightText; }
+    .disabled .toggle { border-color: GrayText; } .disabled .toggle::after { background: GrayText; }
+    .swatch[aria-checked=true] { outline: 2px solid Highlight; outline-offset: 3px; }
+    nav a.sel { outline: 2px solid Highlight; outline-offset: -2px; }
+    .tile:has(input:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
+    .preview-glass, .tile-glass .mini-fence::before, .tile-glass .mini-fence::after { display: none; }
+    .mini-fence { border: 1px solid CanvasText; }
+  }
+

@@ -50,7 +50,10 @@ pub fn toggle_desktop_icons(def_view: HWND, fallback: HWND) -> bool {
             WPARAM(CMD_TOGGLE_DESKTOP_ICONS),
             LPARAM(0),
             SMTO_ABORTIFHUNG as u32,
-            1000,
+            // 100ms, not 1000ms: this runs on the UI thread. At logon Explorer is busy loading
+            // the desktop and a 1 s timeout showed the real icons for a full second before the
+            // fences appeared. A short timeout plus fast retry converges without freezing UI.
+            100,
             Some(&mut result),
         )
     };
@@ -111,9 +114,13 @@ pub fn desktop_icon_hovered(window: HWND) -> bool {
 
 /// True while a drag is over one of Windows' own desktop icons that takes the drop (a folder,
 /// a program, the Recycle Bin): `window` is Explorer's desktop list view, which marks that icon
-/// drop-highlighted. False for its empty space, any other window, or no answer. Each icon is
-/// asked on its own: on build 26300 `LVM_GETNEXTITEM` finds no drop-highlighted icon while
-/// `LVM_GETITEMSTATE` shows it.
+/// drop-highlighted. False for its empty space, any other window, or no answer.
+///
+/// The drop target is, by definition, the icon under the pointer, so the hot item is asked
+/// first — one cross-process message instead of one per desktop item. The exhaustive scan stays
+/// as the fallback because on build 26300 `LVM_GETNEXTITEM` finds no drop-highlighted icon while
+/// `LVM_GETITEMSTATE` does; the scan is also bounded by the item count and stops at the first
+/// match, and a 4096-item desktop is not a realistic one.
 pub fn desktop_icon_drop_target(window: HWND) -> bool {
     if crate::desktop::class_name(window) != "SysListView32" {
         return false;
@@ -134,6 +141,13 @@ pub fn desktop_icon_drop_target(window: HWND) -> bool {
         }
         out
     };
+    // The icon under the pointer is the one a drop would land on. One message decides the
+    // common case: no drag over an icon, or a drag over exactly this icon.
+    let hot = ask(LVM_GETHOTITEM, 0, 0) as isize;
+    if hot >= 0 {
+        return ask(LVM_GETITEMSTATE, hot as usize, LVIS_DROPHILITED) & LVIS_DROPHILITED as usize
+            != 0;
+    }
     let count = ask(LVM_GETITEMCOUNT, 0, 0).min(4096);
     (0..count).any(|i| ask(LVM_GETITEMSTATE, i, LVIS_DROPHILITED) & LVIS_DROPHILITED as usize != 0)
 }

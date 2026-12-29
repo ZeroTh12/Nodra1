@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// `WM_APP_REGISTER_DROP`: the first frame is drawn, register the OLE drop target now.
+pub(super) fn on_register_drop(
+    h: &HandlerCtx,
+    hwnd: HWND,
+    _wparam: usize,
+    _lparam: isize,
+) -> Option<isize> {
+    super::register_drop_target(hwnd, &h.queue, &h.view, &h.behavior, &h.drop_target);
+    Some(0)
+}
+
 // SHDoDragDrop asks the source window for its drag image before the drag
 // starts: answer with the selected items rendered as they are on screen so
 // the translucent copy lifts off from their own places (Explorer's DefView).

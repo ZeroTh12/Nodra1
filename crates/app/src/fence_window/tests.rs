@@ -386,7 +386,7 @@ fn plain_click_is_not_a_selection() {
     assert!(press.clear_on_up);
     assert_eq!(selected, HashSet::from([1, 4]));
     assert!(!press.deselect_on_up);
-    assert!(press.was_sole_selected == false || selected.len() == 1);
+    assert!(!press.was_sole_selected || selected.len() == 1);
 }
 
 /// Real file paths stay ours; Outlook mail, a Start-menu app (its `CF_HDROP` holds a
@@ -1393,4 +1393,26 @@ fn hover_switches_only_to_another_tab() {
     assert_eq!(hover_switch_target(Some(0), 1, 1, true, false), None);
     assert_eq!(hover_switch_target(Some(5), 0, 3, true, false), None);
     assert_eq!(hover_switch_target(None, 0, 3, true, false), None);
+}
+
+/// The dedicated hover-name bar at the bottom of the content area is reserved on top of the
+/// fixed header: the item band shrinks by its height and never goes below one DIP.
+#[test]
+fn hover_name_bar_shrinks_the_item_band_and_keeps_a_minimum() {
+    use pecofence_render::fence_chrome::hover_name_bar_h;
+    let bar = hover_name_bar_h(16.0);
+    assert_eq!(bar, 28.0);
+    assert_eq!(super::item_band_h(228.0, 0.0, bar), 200.0);
+    assert_eq!(super::item_band_h(228.0, 24.0, bar), 176.0);
+    // Off (no bar): the whole band is available.
+    assert_eq!(super::item_band_h(228.0, 24.0, 0.0), 204.0);
+    // A fence shorter than the bar + header still keeps a 1 DIP band instead of going negative.
+    assert_eq!(super::item_band_h(10.0, 4.0, bar), 1.0);
+    // A larger system font grows the bar and the band shrinks by the same amount.
+    let taller = hover_name_bar_h(24.0);
+    assert!(taller > bar);
+    assert_eq!(
+        super::item_band_h(228.0, 0.0, taller),
+        super::item_band_h(228.0, 0.0, bar) - (taller - bar)
+    );
 }

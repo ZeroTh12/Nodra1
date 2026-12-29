@@ -1,0 +1,47 @@
+# 曙银 · 拂晓银白
+# 亮色主题：独立取色，不由暗色反色生成。银灰冷白底，曙光金作点睛。
+
+[meta]
+version = 2
+id = "shuyin-dawn"
+name = "曙银·拂晓银白"
+scheme = "light"
+description = "适配 Nodra 0.3.0 及以上。亮色银白底 + 曙光金，适合白天与浅色壁纸。"
+
+[colors]
+base = "#FBFAF7"
+surface = "#F3F2EE"
+surface_elevated = "#FAF9F6"
+surface_hover = "#EAE8E3"
+border = "rgba(120, 108, 92, 0.18)"
+border_active = "rgba(166, 124, 34, 0.44)"
+accent = "#9A7220"
+accent_bright = "#C29A44"
+accent_glow = "rgba(166, 124, 34, 0.14)"
+text_primary = "#2A2A28"
+text_secondary = "#5C5A54"
+text_disabled = "#8A867E"
+icon_stroke = "#9A7220"
+selection = "rgba(166, 124, 34, 0.16)"
+
+[material]
+panel_gradient_top = "#FCFBF9"
+panel_gradient_bottom = "#F1F0EC"
+grain_opacity = 0.02
+top_highlight = "rgba(255, 255, 255, 0.55)"
+shadow = "rgba(90, 80, 64, 0.20)"
+corner_radius_px = 14
+blur_px = 14
+
+[motion]
+enabled = true
+breath_ms = 5600
+shimmer_ms = 750
+drift_s = 55
+max_alpha = 0.12
+respect_reduced_motion = true
+
+[background]
+kind = "drift"
+layer1 = "rgba(166, 124, 34, 0.07)"
+layer2 = "rgba(160, 168, 180, 0.10)"

@@ -9,9 +9,11 @@ pub mod hotkey;
 pub mod i18n;
 pub mod model;
 pub mod rules;
+pub mod tier;
 pub mod updates;
 
 pub use config_store::{ConfigStore, Lint, LintLevel, LoadOutcome};
 pub use date_group::{CivilDate, DateBucket, date_bucket};
 pub use model::*;
 pub use rules::{Cond, Decision, ItemFacts, Rule, RuleSet, StrOp, Target, TypeCategory};
+pub use tier::{Capability, Tier};

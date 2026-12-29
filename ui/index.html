@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- PECOFENCE_LOCALE -->
+<script>
+  // Script errors go to the app's log: the error type and where it happened, never the
+  // message, which can quote what the user typed.
+  (() => {
+    const report = (error, file, line, col) => {
+      const wv = window.chrome && window.chrome.webview;
+      if (wv) wv.postMessage({ type: 'action', name: 'pageError', kind: String((error && error.name) || ''), file: String(file || ''), line: line || 0, col: col || 0 });
+    };
+    window.addEventListener('error', e => report(e.error, e.filename, e.lineno, e.colno));
+    window.addEventListener('unhandledrejection', e => report(e.reason, '', 0, 0));
+  })();
+</script>
+<script src="i18n.js"></script>
+<title>Nodra 设置</title>
+<style>
+/*__PECOFENCE_CSS__*/
+</style>
+</head>
+<body>
+<div class="ambient" aria-hidden="true">
+  <span class="ambient-orb o1"></span><span class="ambient-orb o2"></span><span class="ambient-orb o3"></span>
+</div>
+<div class="app">
+  <nav aria-label="设置导航">
+    <div class="brand">
+      <span class="brand-mark" role="img" aria-label="Nodra"></span>
+      <span class="brand-name">Nodra</span>
+    </div>
+    <a href="#general" class="sel" data-page="general" aria-label="常规" title="常规"><span class="ic">&#xE713;</span><span class="nav-text">常规</span></a>
+    <a href="#fences" data-page="fences" aria-label="栅栏" title="栅栏"><span class="ic">&#xE71D;</span><span class="nav-text">栅栏</span></a>
+    <a href="#rules" data-page="rules" aria-label="整理规则" title="整理规则"><span class="ic">&#xE8FD;</span><span class="nav-text">整理规则</span></a>
+    <a href="#layout" data-page="layout" aria-label="布局与备份" title="布局与备份"><span class="ic">&#xE7F4;</span><span class="nav-text">布局与备份</span></a>
+    <a href="#about" data-page="about" aria-label="关于" title="关于"><span class="ic">&#xE946;</span><span class="nav-text">关于</span></a>
+    <span class="nav-indicator" aria-hidden="true"></span>
+    <div class="nav-footer"><p id="workspaceSummary">正在连接桌面…</p></div>
+  </nav>
+  <main>
+    <section class="page on" id="page-general">
+      <header class="page-header"><h2>常规</h2></header>
+      <h3>外观</h3>
+      <div class="card stack"><div class="l"><span class="ic">&#xE771;</span><div><div class="t" id="themeStyleTitle">主题风格</div></div></div>
+        <div class="style-tiles" id="desktopPreview" role="radiogroup" aria-labelledby="themeStyleTitle">
+          <label class="tile tile-fluent"><input type="radio" name="themeStyle" value="fluent">
+            <span class="shot" aria-hidden="true"><span class="mini-fence"><span class="preview-title">工作空间</span><span class="mini-items"><span class="file-icon folder ic">&#xE8B7;</span><span class="file-icon ic">&#xE8A5;</span><span class="file-icon sheet ic">&#xE9F9;</span></span></span></span>
+            <span class="cap">Fluent · 经典</span></label>
+          <label class="tile tile-glass"><input type="radio" name="themeStyle" value="liquidGlass">
+            <span class="shot" aria-hidden="true"><span class="mini-fence"><span class="preview-title">工作空间</span><span class="mini-items"><span class="file-icon folder ic">&#xE8B7;</span><span class="file-icon ic">&#xE8A5;</span><span class="file-icon sheet ic">&#xE9F9;</span></span></span></span>
+            <span class="cap">Liquid Glass · 液态玻璃</span></label>
+        </div></div>
+      <div class="card stack theme-card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t" id="customThemeTitle">自定义主题</div><div class="s">四套主题已内置于软件；也可以把自定义 TOML 文件放进 themes 文件夹，选中后代替上面的风格，文件保存后栅栏立即更新</div><div class="s error" id="customThemeError" aria-live="polite" hidden></div></div></div>
+        <div class="theme-gallery" id="themeGallery" role="radiogroup" aria-labelledby="customThemeTitle"></div>
+        <div class="theme-actions"><select id="customTheme" aria-labelledby="customThemeTitle" hidden></select><button id="openThemes"><span class="ic" aria-hidden="true">&#xE838;</span>打开主题文件夹</button><button id="themeGuide" class="accent"><span class="ic" aria-hidden="true">&#xE82D;</span>写法说明</button></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7A1;</span><div><div class="t">颜色模式</div></div></div>
+        <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE787;</span><div><div class="t" id="seasonThemeTitle">季节主题</div><div class="s">界面随现实季节自动切换，也可手动固定；每季都有完整的浅色与深色两套样式，明暗仍由上方颜色模式决定</div></div></div>
+        <select id="seasonTheme" data-bind="ui.seasonalTheme"><option value="auto">自动（跟随现实季节）</option><option value="spring">春 · 樱</option><option value="summer">夏 · 澜</option><option value="autumn">秋 · 金</option><option value="winter">冬 · 雪</option><option value="off">关闭（基础外观）</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t" id="effectsTitle">特效档位</div><div class="s">自动档跟随系统的“减少动画”设置；精简档关闭毛玻璃模糊和大幅动画，让老电脑也流畅</div></div></div>
+        <select id="effects" data-bind="ui.effects"><option value="auto">自动（跟随系统）</option><option value="full">完整</option><option value="reduced">精简</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8D3;</span><div><div class="t">图标名称颜色</div><div class="s">自动：液态玻璃按背后壁纸的明暗选深色或浅色，Fluent 跟随颜色模式；栅栏标题的颜色在“栅栏”页设置</div></div></div>
+        <select data-bind="labelColor"><option value="auto">自动</option><option value="white">白色</option><option value="black">黑色</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8E4;</span><div><div class="t">标题对齐</div></div></div>
+        <select data-bind="titleAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">标签栏位置</div><div class="s">有多个标签页时，标签排在标题栏里，或在栅栏左侧排成一列</div></div></div>
+        <select data-bind="tabBar"><option value="top">顶部</option><option value="left">左侧</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8B9;</span><div><div class="t">默认图标大小</div><div class="s">新建栅栏时使用，每个栅栏可在“栅栏”页或右键菜单中单独设置</div></div></div>
+        <select data-bind="iconSize"><option value="32">小图标</option><option value="48">中等图标</option><option value="64">较大图标</option><option value="96">大图标</option></select></div>
+      <div class="group group-surface">
+        <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t" id="iconTintTitle">图标着色</div></div></div>
+          <div class="swatches" id="iconTintSwatches" role="radiogroup" aria-labelledby="iconTintTitle"></div>
+          <select id="iconTint" hidden><option value="">不着色</option><option value="60CDFF">蓝</option><option value="10893E">绿</option><option value="F7630C">橙</option><option value="E74856">红</option><option value="8764B8">紫</option><option value="7A7574">灰</option></select></div>
+        <div class="card child"><div class="l"><div><div class="t">图标着色强度</div></div></div>
+          <select id="iconTintStrength"><option value="0.35">弱</option><option value="0.6">中</option><option value="0.9">强</option></select></div>
+      </div>
+      <div class="card"><div class="l"><span class="ic">&#xE793;</span><div><div class="t">图标融入背景（Chameleon）</div><div class="s">降低图标饱和度和不透明度，让桌面看起来更清爽</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.chameleon"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE71B;</span><div><div class="t">显示快捷方式箭头</div><div class="s">和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.shortcutArrows"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE774;</span><div><div class="t">显示语言</div><div class="s">立即切换界面语言；你的文件和自定义名称保持不变</div></div></div>
+        <select id="language" data-bind="language"><option value="system">跟随系统</option><option value="zh-CN" data-language-name>简体中文</option><option value="zh-TW" data-language-name>繁體中文</option><option value="en" data-language-name>English</option><option value="ja" data-language-name>日本語</option><option value="ko" data-language-name>한국어</option><option value="de" data-language-name>Deutsch</option><option value="fr" data-language-name>Français</option><option value="es" data-language-name>Español</option><option value="pt-BR" data-language-name>Português (Brasil)</option><option value="ru" data-language-name>Русский</option></select></div>
+      <h3>桌面与启动</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE7E8;</span><div><div class="t">随 Windows 启动</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autostart"></div></div>
+      <div class="group group-surface">
+        <div class="card"><div class="l"><span class="ic">&#xE8A9;</span><div><div class="t">隐藏 Windows 桌面图标</div><div class="s">桌面项目只显示在栅栏里，未归类的进入“桌面”栅栏；回收站等系统图标也会出现在“桌面”栅栏中</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="hideRealIcons"></div></div>
+        <div class="card child"><div class="l"><div><div class="t">显示 Windows 桌面图标时隐藏“桌面”栅栏</div><div class="s">未归类的项目只留在 Windows 桌面上；关闭“隐藏 Windows 桌面图标”后可用</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="hideInboxWhenIconsShown"></div></div>
+      </div>
+      <div class="card"><div class="l"><span class="ic">&#xE946;</span><div><div class="t">悬停显示名称</div><div class="s">鼠标停在项目和标签上时，在盒子底部单独的名称栏里显示完整名称，不会被图标或底边遮挡</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="hoverName"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE890;</span><div><div class="t">双击桌面空白处隐藏或显示栅栏</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="quickHide.enabled"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8B3;</span><div><div class="t">在桌面空白处拖出矩形时提供“在此新建栅栏”</div><div class="s">矩形没有碰到任何栅栏时弹出这一项；关闭后拖出矩形只用来框选，仍可从托盘菜单新建栅栏</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="offerNewFence"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7C4;</span><div><div class="t">显示桌面 (Win+D) 时</div></div></div>
+        <select data-bind="showDesktop"><option value="keepVisible">保持栅栏可见</option><option value="hideWithDesktop">随桌面隐藏</option></select></div>
+      <h3>行为</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE70D;</span><div><div class="t">收起的栅栏悬停时自动展开</div><div class="s">鼠标移开后自动收起</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.hoverPeek"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7C9;</span><div><div class="t">收起的栅栏需点击标题才展开</div><div class="s">开启后不再悬停展开；拖动标题仍可移动栅栏</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.clickToExpand"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE74B;</span><div><div class="t">展开时把下面的栅栏推开</div><div class="s">收起后它们会回到原位</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.pushNeighbors"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">鼠标悬停时才显示标题栏</div><div class="s">平时只显示图标，让桌面更清爽；每个栅栏可在“栅栏”页单独设置</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.titleOnHover"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE70E;</span><div><div class="t">隐藏标题栏右侧的项目数和折叠箭头</div><div class="s">标题栏只显示名称；双击标题或用右键菜单收起和展开</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.hideCountAndChevron"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7C3;</span><div><div class="t">鼠标悬停时切换标签页</div><div class="s">鼠标在标签页上停留片刻就切换过去，不用点击</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.switchTabOnHover"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7B1;</span><div><div class="t">自动隐藏滚动条</div><div class="s">鼠标移到栅栏上或滚动时才显示</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.hideInactiveScrollbar"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE72E;</span><div><div class="t">贴边时自动隐藏</div><div class="s">贴着屏幕边缘的栅栏在鼠标离开片刻后滑出边缘，鼠标靠近边缘时再滑回来；鼠标离开栅栏时也会清除图标的选中状态</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.edgeHide"></div></div>
+      <div class="card child"><div class="l"><div><div class="t">鼠标离开栅栏时清除图标选中</div><div class="s">误点栅栏里的图标不会一直留着高亮</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="selection.clearOnLeave"></div></div>
+      <h3>吸附与对齐</h3>
+      <div class="group group-surface">
+        <div class="card"><div class="l"><span class="ic">&#xE8E3;</span><div><div class="t">移动栅栏时吸附对齐</div><div class="s">拖动时吸附到其他栅栏、屏幕边缘和屏幕中线；按住 Alt 可暂时不吸附</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.enabled"></div></div>
+        <div class="card child"><div class="l"><div><div class="t">显示对齐参考线</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.guideLines"></div></div>
+      </div>
+      <div class="card"><div class="l"><span class="ic">&#xECA5;</span><div><div class="t" id="gapRangeTitle">栅栏间距</div><div class="s">移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离</div></div></div>
+        <div class="slider-row">
+          <input type="range" id="gapRange" min="0" max="64" step="2" aria-labelledby="gapRangeTitle">
+          <output id="gapValue" for="gapRange">8 px</output>
+          <select id="gapSelect" data-bind="snapping.gapPx" hidden><option value="0">0 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option></select>
+        </div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">调整大小时按整行整列对齐</div><div class="s">宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.sizeToCells"></div></div>
+      <h3>速览栅栏</h3>
+      <div class="group group-surface">
+        <div class="card"><div class="l"><span class="ic">&#xE8A1;</span><div><div class="t">按快捷键让所有栅栏显示在窗口前面</div><div class="s">再按一次、按 Esc 或点击其他位置返回</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="peek.enabled"></div></div>
+        <div class="card child" id="peekHotkeyCard"><div class="l"><div><div class="t" id="peekHotkeyTitle">快捷键</div><div class="s" id="peekHotkeyHelp" aria-live="polite"></div></div></div>
+          <div class="hotkey-edit">
+            <button type="button" class="hotkey-box" id="peekHotkey" aria-labelledby="peekHotkeyTitle peekHotkeyKeys" aria-describedby="peekHotkeyHelp"><span class="keys" id="peekHotkeyKeys"></span><span class="ic">&#xE70F;</span></button>
+            <label class="hotkey-win"><input type="checkbox" id="peekHotkeyWin">包含 Win 键</label>
+          </div></div>
+        <div class="card child" id="peekPresetCard"><div class="l"><div><div class="t" id="peekPresetTitle">常用组合</div></div></div>
+          <div class="actions" id="peekPresets" role="group" aria-labelledby="peekPresetTitle"></div></div>
+      </div>
+      <div class="card"><div class="l"><span class="ic">&#xE708;</span><div><div class="t">速览时调暗背景</div><div class="s">栅栏之外的区域变暗，更容易看清</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="peek.dim"></div></div>
+    </section>
+
+    <section class="page" id="page-fences">
+      <header class="page-header"><h2>栅栏</h2></header>
+      <div class="picker"><span class="fence-dot" id="fenceDot" aria-hidden="true"></span><select id="fenceSel" aria-label="选择栅栏"></select><span class="picker-count" id="fenceBadge"></span></div>
+      <p class="picker-note" id="fenceHostNote">外观、锁定和自动高度对整组标签页生效</p>
+      <div class="card" id="fenceEmpty" style="display:none"><div class="s">桌面上还没有栅栏。可以从托盘菜单新建，或在桌面空白处拖出一个矩形。</div></div>
+      <div id="fenceBody">
+      <div class="card"><div class="l"><span class="ic">&#xE8AC;</span><div><div class="t">栅栏名称</div></div></div>
+        <input type="text" id="fenceTitle" data-fence="title" maxlength="120"></div>
+      <h3>外观</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE744;</span><div><div class="t">不透明度</div><div class="s">默认：透出桌面。更厚实：多一层底色。全透明：鼠标悬停时才显示玻璃。</div></div></div>
+        <select id="fenceOpacity" data-fence="opacity"><option value="transparent">全透明</option><option value="clear">更透明</option><option value="default">默认</option><option value="solid">更厚实</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t">色调</div><div class="s">给玻璃染上一层颜色，标签页的色条随之变化</div></div></div>
+        <div class="swatches" id="fenceTintSwatches" role="radiogroup"></div>
+        <select id="fenceTint" data-fence="tint" hidden><option value="">无</option></select></div>
+      <div class="card" id="fenceTintTitleOnly"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">只给标题栏上色</div><div class="s">关掉的话，整个栅栏都会染上色调</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="tintTitleOnly"></div></div>
+      <div class="card" id="fenceTabColor"><div class="l"><span class="ic">&#xE7C3;</span><div><div class="t">标签页颜色</div><div class="s">标签页文字下方那条色条的颜色，方便区分同一个栅栏里的标签页</div></div></div>
+        <div class="swatches" id="fenceTabColorSwatches" role="radiogroup"></div>
+        <select id="fenceTabColorSel" data-fence="tabColor" hidden><option value="">跟随色调</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8D2;</span><div><div class="t">标题颜色</div><div class="s">要跟随色调，请先选一种色调</div></div></div>
+        <select id="fenceTitleColor" data-fence="titleColor"><option value="theme">跟随主题</option><option value="tint">跟随色调</option><option value="white">白色</option><option value="black">黑色</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8E9;</span><div><div class="t">标题字号</div><div class="s">栅栏标题和标签页文字的大小</div></div></div>
+        <select id="fenceTitleSize" data-fence="titleSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option><option value="extraLarge">特大</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">显示标题栏</div><div class="s">鼠标悬停时显示：平时收起标题行，指针移到栅栏上才出现</div></div></div>
+        <select id="fenceTitleOnHover" data-fence="titleOnHover"><option value="default">跟随常规设置</option><option value="always">始终显示</option><option value="hover">鼠标悬停时显示</option></select></div>
+      <h3>布局</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE8B9;</span><div><div class="t">图标大小</div><div class="s">也可以在栅栏内按住 Ctrl 滚动鼠标滚轮</div></div></div>
+        <select id="fenceIconSize" data-fence="iconSize"><option value="32">小图标</option><option value="48">中等图标</option><option value="64">较大图标</option><option value="96">大图标</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xF0E2;</span><div><div class="t">图标间距</div></div></div>
+        <select id="fenceSpacing" data-fence="spacing"><option value="compact">紧凑</option><option value="normal">标准</option><option value="loose">宽松</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE745;</span><div><div class="t">自动高度</div><div class="s">高度跟随内容行数，内容增减时平滑过渡</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="autoHeight"></div></div>
+      <h3>行为</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE72E;</span><div><div class="t">锁定位置和大小</div><div class="s">边框不再可拖动缩放；标题仍可点击、右键、双击</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="locked"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE890;</span><div><div class="t">双击桌面隐藏时保留此栅栏</div><div class="s">其他栅栏隐藏时，这个栅栏仍留在桌面上</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="excludeFromQuickHide"></div></div>
+      <div class="card" id="fenceHideEmpty"><div class="l"><span class="ic">&#xED1A;</span><div><div class="t">为空时自动隐藏</div><div class="s">里面没有图标时就不显示；桌面上一出现新图标，它会自己回来</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="hideWhenEmpty"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">停靠到屏幕顶部</div><div class="s">贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉</div></div></div><button id="fenceDock">停靠</button></div>
+      <div id="fencePortalGroup">
+      <h3 id="fencePortalHeading"></h3>
+      <div class="card"><div class="l"><span class="ic">&#xE838;</span><div><div class="t">双击子文件夹时在此栅栏内打开</div><div class="s">关闭后双击子文件夹改为在资源管理器中打开</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalNavigate"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8B7;</span><div><div class="t">标题栏显示文件夹图标</div><div class="s">在标题前显示一个小文件夹图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalTitleIcon"></div></div>
+      </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-rules">
+      <header class="page-header"><h2>整理规则</h2></header>
+      <div class="card"><div class="l"><span class="ic">&#xE8CB;</span><div><div class="t">新项目出现在桌面时自动归类</div><div class="s">先看快捷方式目标规则，再按列表顺序匹配；都不符合的放进“桌面”栅栏</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rules.keepUpdated"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE718;</span><div><div class="t">没有命中规则的项目</div><div class="s">应用规则时，已在某个栅栏里但不符合任何规则的项目放在哪里；不符合规则的新项目总是放进“桌面”栅栏</div></div></div>
+        <select data-bind="rules.unmatched"><option value="defaultTarget">回到“桌面”栅栏</option><option value="stay">留在当前栅栏</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8AB;</span><div><div class="t">立即对桌面上的全部项目应用规则</div><div class="s">手动摆放过的项目保持原位</div></div></div><button id="applyRules">立即应用</button></div>
+      <h3>快速添加</h3>
+      <div class="card stack"><div class="l"><span class="ic">&#xE8F4;</span><div><div class="t">一键创建栅栏并添加规则</div><div class="s">“待清理”只归拢 30 天没用过的安装包和压缩包，不删除任何文件</div></div></div>
+        <div class="chips" id="templates">
+          <button class="chip" data-template="images"><span class="ic">&#xEB9F;</span>图片</button><button class="chip" data-template="music"><span class="ic">&#xE8D6;</span>音乐</button><button class="chip" data-template="video"><span class="ic">&#xE714;</span>视频</button>
+          <button class="chip" data-template="archives"><span class="ic">&#xF012;</span>压缩包</button><button class="chip" data-template="installers"><span class="ic">&#xE7B8;</span>安装包</button><button class="chip" data-template="cleanup"><span class="ic">&#xEA99;</span>待清理</button>
+        </div></div>
+      <h3>规则列表</h3>
+      <div id="ruleList"></div>
+      <details class="card" id="nrPanel">
+        <summary><div class="l"><span class="ic">&#xE710;</span><div><div class="t">新建规则</div></div></div><span class="ic chev">&#xE70D;</span></summary>
+        <div class="newrule">
+          <label>规则名称<input type="text" id="nrName" placeholder="例如：截图"></label>
+          <label>目标栅栏<select id="nrTarget"></select></label>
+          <label>条件类型<select id="nrKind">
+            <option value="type">文件类型</option><option value="ext">扩展名（逗号分隔）</option>
+            <option value="contains">名称包含</option><option value="notContains">名称不包含</option><option value="startsWith">名称开头是</option><option value="endsWith">名称结尾是</option><option value="exact">完整文件名（含扩展名，用逗号分隔）</option>
+            <option value="glob">通配符（*.png）</option><option value="target">快捷方式目标包含</option>
+            <option value="time">创建时段</option><option value="weekday">创建于星期几</option><option value="size">大小范围（MB）</option>
+            <option value="idle">闲置天数（未修改也未打开）</option>
+            <option value="folders">仅文件夹</option><option value="files">仅文件</option><option value="plain">普通文件（程序和快捷方式除外）</option></select></label>
+          <label id="nrValueWrap">条件值<input type="text" id="nrValue" placeholder="png, jpg"></label>
+          <div class="cats" id="nrCats" style="grid-column: 1 / -1"></div>
+          <div class="cats" id="nrTime" style="grid-column: 1 / -1; display:none"><label>从 <input type="time" id="nrFrom" value="18:00"></label><label>到 <input type="time" id="nrTo" value="06:00"></label><span class="s">结束时间早于开始时间，表示跨过午夜</span></div>
+          <div class="cats" id="nrWeek" style="grid-column: 1 / -1; display:none"></div>
+          <div class="cats" id="nrIdle" style="grid-column: 1 / -1; display:none"><label>闲置至少 <input type="number" id="nrIdleDays" value="30" min="1" style="min-width:80px"> 天</label></div>
+          <div class="cats" id="nrSize" style="grid-column: 1 / -1; display:none"><label>至少 <input type="text" inputmode="decimal" id="nrMin" placeholder="0" style="min-width:80px"> <span data-i18n="MB">MB</span></label><label>至多 <input type="text" inputmode="decimal" id="nrMax" placeholder="不限" style="min-width:80px"> <span data-i18n="MB">MB</span></label></div>
+        </div>
+        <div class="newrule-foot"><button class="accent" id="nrAdd">添加规则</button></div>
+      </details>
+    </section>
+
+    <section class="page" id="page-layout">
+      <header class="page-header"><h2>布局与备份</h2></header>
+      <h3>布局快照</h3>
+      <div class="group group-surface">
+        <div class="card"><div class="l"><span class="ic">&#xE722;</span><div><div class="t">把当前布局存为快照</div><div class="s">记录所有栅栏的位置、大小和内容，随时恢复</div></div></div>
+          <div class="actions"><input type="text" id="snapName" aria-label="快照名称（可选）" placeholder="快照名称（可选）"><button class="accent" id="snapSave">保存快照</button></div></div>
+        <div class="rows" id="snapList"></div>
+      </div>
+      <h3 id="swapHeading">多显示器</h3>
+      <div class="card" id="swapCard"><div class="l"><span class="ic">&#xE7F8;</span><div><div class="t">交换两个显示器上的栅栏</div><div class="s">把一个显示器上的全部栅栏搬到另一个，反之亦然</div></div></div>
+        <div class="actions"><select id="swapA" aria-label="第一个显示器"></select><select id="swapB" aria-label="第二个显示器"></select><button id="swapDo">交换</button></div></div>
+      <h3>备份</h3>
+      <div class="group group-surface">
+        <div class="card"><div class="l"><span class="ic">&#xE78C;</span><div><div class="t">导出 / 导入配置文件</div><div class="s">导出为 JSON 以便迁移到另一台电脑；导入前会自动保存一份快照</div></div></div>
+          <div class="actions"><button id="cfgExport">导出…</button><button id="cfgImport">导入…</button></div></div>
+        <div class="card"><div class="l"><span class="ic">&#xE8A5;</span><div><div class="t">配置文件</div><div class="s"><code id="cfgPath"></code></div></div></div><button id="openCfg">打开配置文件夹</button></div>
+        <div class="rows" id="backupList"></div>
+      </div>
+    </section>
+
+    <section class="page" id="page-about">
+      <header class="page-header"><h2>关于</h2></header>
+      <div class="about-head">
+        <span class="brand-mark" role="img" aria-label="Nodra"></span>
+        <div><div class="name">Nodra <span id="ver"></span></div><div class="s">开源的 Windows 桌面整理工具</div><div class="s">Apache 2.0 许可证</div><div class="s">联系邮箱：yz13133916714@163.com</div><div class="s" id="memDetail">—</div></div>
+      </div>
+      <div class="card" id="updateCard" hidden><div class="l"><span class="ic">&#xE895;</span><div><div class="t">更新</div><div class="s" id="updateStatus"></div></div></div><button id="updateAction"></button></div>
+      <div class="card"><div class="l"><span class="ic">&#xE734;</span><div><div class="t">喜欢 Nodra 吗？</div><div class="s">你的支持能让更多人发现它。</div></div></div>
+        <div class="actions"><button id="openManual">打开使用手册</button><button id="rateStore" hidden>在 Microsoft Store 评分</button><button id="starRepo">在 GitHub 点 Star</button></div></div>
+      <h3 id="feedbackHeading">反馈</h3>
+      <p class="page-lede">遇到问题或有什么想法，写在这里发给开发者，每条都会看。</p>
+      <div class="fb-note" id="fbCrashNote" role="note" hidden><span class="ic">&#xE7BA;</span><span>Nodra 上次意外关闭了，那次的日志会一起发送。如果还记得当时在做什么，请写在下面。</span></div>
+      <div class="card stack fb-form">
+        <div class="l"><span class="ic">&#xED15;</span><div><div class="t" id="fbKindTitle">类型</div></div></div>
+        <div class="fb-kinds" role="radiogroup" aria-labelledby="fbKindTitle">
+          <label><input type="radio" name="fbKind" value="bug" checked>问题</label>
+          <label><input type="radio" name="fbKind" value="idea">建议</label>
+          <label><input type="radio" name="fbKind" value="other">其他</label>
+        </div>
+        <label class="fb-field">内容<textarea id="fbMessage" maxlength="5000" placeholder="说说遇到了什么情况，或者希望怎么改进"></textarea><span class="fb-count" id="fbCount" aria-hidden="true">0 / 5000</span></label>
+        <label class="fb-field">邮箱（选填，需要回复时填写）<input type="email" id="fbEmail" maxlength="254" placeholder="yz13133916714@163.com" autocomplete="email"></label>
+      </div>
+      <div class="card"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t" id="fbAttachTitle">附带诊断日志（不含个人信息）</div><div class="s" id="fbAttachHelp">包括版本号、Windows 版本、缩放比例、语言和运行日志，不包含文件名、路径和栅栏名称</div></div></div>
+        <div class="toggle on" role="switch" tabindex="0" aria-checked="true" aria-labelledby="fbAttachTitle" aria-describedby="fbAttachHelp" id="fbAttach"></div></div>
+      <details class="card fb-preview-box" id="fbPreviewBox">
+        <summary><div class="l"><span class="ic">&#xE7B3;</span><div><div class="t">查看要发送的内容</div></div></div><span class="ic chev">&#xE70D;</span></summary>
+        <pre class="fb-preview" id="fbPreview"></pre>
+      </details>
+      <div class="fb-foot"><div class="s">反馈只会发给 Nodra 开发者，或邮件 yz13133916714@163.com。</div>
+        <button type="button" class="accent" id="fbSend"><span class="idle">发送</span><span class="busy">正在发送…</span></button></div>
+      <h3>疑难解答</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE90F;</span><div><div class="t">Windows 桌面图标</div><div class="s" id="desktopIconsStatus"></div></div></div>
+        <div class="actions"><button id="repairIcons">恢复显示桌面图标</button><button id="hideIconsAgain">重新隐藏桌面图标</button></div></div>
+    </section>
+  </main>
+</div>
+<div class="infobar" id="toast" role="status"><span class="ic" aria-hidden="true"></span><span id="toastText"></span></div>
+<script>/*__PECOFENCE_APP__*/</script>
+</body>
+</html>

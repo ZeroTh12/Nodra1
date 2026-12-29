@@ -493,8 +493,33 @@ pub(super) fn on_timer_peek_close(
 /// TIMER_EDGE_HIDE_LINGER / TIMER_EDGE_HIDE_PROBE: 贴边隐藏两阶段定时器。
 ///   - LINGER (800ms): 鼠标离开栅栏后触发 → 启动 Hiding 缓动（帧驱动）。
 ///   - PROBE  (300ms): 鼠标在感应区停留够久 → 启动 Showing 缓动（帧驱动）。
+///
 /// 两个 timer 都只负责"切换状态 + 启缓动"，SetWindowPos 逐帧推进交给 FrameClock
 /// （见 FenceViewState::tick → EdgeHideState::tick）。
+///
+/// TIMER_AMBIENT: one pacing interval has passed since the last ambient draw; ask the frame
+/// clock for the next frame. The pump re-arms itself from `tick` while the theme animates and
+/// the window is visible and expanded.
+pub(super) fn on_timer_ambient(
+    h: &HandlerCtx,
+    hwnd: HWND,
+    _wparam: usize,
+    _lparam: isize,
+) -> Option<isize> {
+    window::kill_timer(hwnd, TIMER_AMBIENT);
+    let HandlerCtx { view, .. } = h;
+    if let Ok(guard) = view.try_borrow()
+        && let Some(v) = guard.as_ref()
+        && v.theme.motion.animates()
+        && v.motion.enabled()
+        && !v.rolled_up
+        && desktop::is_visible(hwnd)
+    {
+        v.frames.request();
+    }
+    Some(0)
+}
+
 pub(super) fn on_timer_edge_hide(
     h: &HandlerCtx,
     hwnd: HWND,

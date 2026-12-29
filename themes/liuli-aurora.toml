@@ -1,0 +1,47 @@
+# 琉璃 · 极光玻璃
+# 冷调极光质感：面板半透明、毛玻璃模糊，青绿与紫蓝两层环境色缓慢漂移。
+
+[meta]
+version = 2
+id = "liuli-aurora"
+name = "琉璃·极光玻璃"
+scheme = "dark"
+description = "适配 Nodra 0.3.0 及以上。极光冷调 + 毛玻璃面板，桌面背景会透进面板。"
+
+[colors]
+base = "#080A0E"
+surface = "#111315"
+surface_elevated = "#181A1D"
+surface_hover = "#202326"
+border = "rgba(126, 200, 210, 0.15)"
+border_active = "rgba(126, 224, 210, 0.42)"
+accent = "#7EE0D2"
+accent_bright = "#A8F2E6"
+accent_glow = "rgba(126, 224, 210, 0.20)"
+text_primary = "#E4F1F2"
+text_secondary = "#A6BAC0"
+text_disabled = "#71838A"
+icon_stroke = "#7EE0D2"
+selection = "rgba(126, 224, 210, 0.20)"
+
+[material]
+panel_gradient_top = "#1A1C20"
+panel_gradient_bottom = "#0F1114"
+grain_opacity = 0.028
+top_highlight = "rgba(220, 248, 255, 0.06)"
+shadow = "rgba(2, 6, 10, 0.46)"
+corner_radius_px = 16
+blur_px = 22
+
+[motion]
+enabled = true
+breath_ms = 6000
+shimmer_ms = 800
+drift_s = 60
+max_alpha = 0.22
+respect_reduced_motion = true
+
+[background]
+kind = "aurora"
+layer1 = "rgba(90, 220, 210, 0.14)"
+layer2 = "rgba(120, 130, 240, 0.13)"

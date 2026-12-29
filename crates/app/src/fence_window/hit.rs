@@ -341,10 +341,13 @@ impl FenceViewState {
     /// Window height (device px) that shows every row of `layout`, ignoring the work area.
     fn desired_height_px(&self, layout: &ItemLayout) -> i32 {
         // Header bands and per-group row blocks included; an empty fence keeps one row.
+        // The dedicated hover-name bar is part of the content surface: add it so every row
+        // still fits above the bar.
         let content = layout.fixed_top()
             + layout
                 .content_height()
-                .max(layout.top_pad() * 2.0 + layout.row_step());
+                .max(layout.top_pad() * 2.0 + layout.row_step())
+            + self.hover_name_bar_dip();
         self.head_px() + (content * self.scale()).ceil() as i32 + FIT_SLACK_PX
     }
 

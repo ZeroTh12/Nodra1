@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -27,6 +27,7 @@ windows-webview = "0.100"
 windows-bindgen = "0.100"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.9"
 uuid = { version = "1", features = ["v4", "serde"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
@@ -52,17 +53,31 @@ manual_div_ceil = "allow"
 #
 # windows-canvas: vendored 0.100.0 with `TextFormat::with_locale` (upstream hard-codes `en-us`,
 # which makes DirectWrite draw Chinese file names with the Japanese UI font).
+# windows-webview: vendored 0.100.0 with WebView2Loader.dll resolved on first use instead of a
+# static import, so the on-demand Settings window's DLL is not loaded/scanned at every launch.
 [patch.crates-io]
 windows-composition = { path = "vendor/windows-composition" }
 windows-canvas = { path = "vendor/windows-canvas" }
+windows-webview = { path = "vendor/windows-webview" }
 
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-# Symbols stay in the .pdb next to the exe (not shipped) so a crash offset from WER or
-# platform::crashlog can be symbolized after the fact; the exe itself carries no debug info.
+# On windows-gnu the DWARF lives *inside* the exe — there is no .pdb to leave it in. With
+# `strip = false` that was 17 MB of the 24 MB file, four times the code. Nothing reads it at run
+# time, but the first launch after boot pays for it twice: the file is read off the disk and
+# scanned by Defender, which on an old machine is seconds of the startup delay this build is
+# trying to remove. Stripped, the exe is about 6 MB.
+#
+# A crash offset needs symbols once in a while, not on every launch: `cargo build --profile
+# release-symbols` produces the same binary with the line tables kept, for `platform::crashlog`.
+strip = "debuginfo"
+debug = "none"
+
+[profile.release-symbols]
+inherits = "release"
 strip = false
 debug = "line-tables-only"
 

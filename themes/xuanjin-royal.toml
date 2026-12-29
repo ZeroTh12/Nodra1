@@ -1,0 +1,49 @@
+# 玄金 · 暗黑皇族金
+# 深底近墨，金色只作点睛：描边、选中、徽章。面板靠材质层次拉开，不靠大面积金色。
+
+[meta]
+version = 2
+id = "xuanjin-royal"
+name = "玄金·暗黑皇族金"
+scheme = "dark"
+description = "适配 Nodra 0.3.0 及以上。深墨底 + 皇室金点睛，适合长时间专注工作。"
+
+[colors]
+base = "#08090B"
+surface = "#121316"
+surface_elevated = "#191B1F"
+surface_hover = "#22242A"
+border = "rgba(198, 160, 82, 0.16)"
+border_active = "rgba(212, 175, 96, 0.40)"
+accent = "#C6A052"
+accent_bright = "#E8C87A"
+accent_glow = "rgba(198, 160, 82, 0.18)"
+text_primary = "#F0EADC"
+text_secondary = "#B3AC9C"
+text_disabled = "#7A756A"
+icon_stroke = "#C6A052"
+selection = "rgba(198, 160, 82, 0.22)"
+
+[material]
+panel_gradient_top = "#1B1D22"
+panel_gradient_bottom = "#111216"
+grain_opacity = 0.03
+top_highlight = "rgba(255, 246, 220, 0.05)"
+shadow = "rgba(0, 0, 0, 0.50)"
+corner_radius_px = 14
+blur_px = 12
+# 开启装饰层：图标磁贴、边缘内发光、聚焦时描边点亮。
+decor = true
+
+[motion]
+enabled = true
+breath_ms = 5200
+shimmer_ms = 700
+# 不铺内景雾，漂移也就没有可动的东西，故置 0（省掉空闲时的重绘）。
+drift_s = 0
+max_alpha = 0.18
+respect_reduced_motion = true
+
+# 盘面保持一条干净的上下渐变：图标背后不再有漂移的金色雾团。
+[background]
+kind = "none"

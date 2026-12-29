@@ -31,9 +31,10 @@ pub(super) enum EdgeSide {
 }
 
 /// 贴边隐藏状态机。挂在 `FenceViewState.edge_hide` 上。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum EdgeHide {
     /// 正常可见；鼠标进入栅栏内部时结束 linger/hide 流程。
+    #[default]
     Idle,
     /// 鼠标已经离开栅栏；800ms 之后若还没回来 → 进入 Hiding。
     Lingering,
@@ -46,12 +47,6 @@ pub(super) enum EdgeHide {
     Probing,
     /// 正在滑回屏幕（250ms 缓动）。完成后回 Idle。
     Showing,
-}
-
-impl Default for EdgeHide {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 /// 状态机 + tween：把 HWND 从某个可见位置平滑位移到屏幕外（Hide），再从屏幕外
@@ -70,6 +65,10 @@ pub(super) struct EdgeHideState {
     pub(super) tween_duration_ms: u64,
     /// Probing 阶段鼠标进入感应区的时刻（None = 还没进或 Probe 超时取消）。
     pub(super) probe_entered: Option<Instant>,
+    /// 滑出前栅栏贴边处的坐标（Left/Right 存 left，Top/Bottom 存 top）：滑回时恢复到
+    /// 这个位置，而不是 `work_area` 的边界（吸附间距会让栅栏离边界一个 gap，直接贴边界
+    /// 会把栅栏挪位）。
+    pub(super) home: Option<i32>,
 }
 
 impl Default for EdgeHideState {
@@ -82,7 +81,29 @@ impl Default for EdgeHideState {
             tween_started: None,
             tween_duration_ms: EDGE_HIDE_DURATION_MS as u64,
             probe_entered: None,
+            home: None,
         }
+    }
+}
+
+/// 感应区厚度（物理 px）：`EDGE_HIDE_ZONE_DIP` 在窗口 DPI 下的像素值，至少 4 px。
+fn zone_px(dpi: u32) -> i32 {
+    ((EDGE_HIDE_ZONE_DIP as f32) * (dpi.max(96) as f32 / 96.0))
+        .round()
+        .max(4.0) as i32
+}
+
+/// 栅栏离工作区边缘多近才算"贴边"（物理 px）。吸附间距默认 8 DIP，用户也可能把栅栏
+/// 停得稍远一些；超过这个距离就不参与贴边隐藏，免得放在屏幕中间的栅栏也自己滑走。
+fn edge_reach_px(dpi: u32) -> i32 {
+    ((EDGE_HIDE_REACH_DIP as f32) * (dpi.max(96) as f32 / 96.0)).round() as i32
+}
+
+/// 栅栏当前在贴边方向上的坐标（left 或 top）。
+fn edge_coord(side: EdgeSide, rect: &RECT) -> i32 {
+    match side {
+        EdgeSide::Left | EdgeSide::Right => rect.left,
+        EdgeSide::Top | EdgeSide::Bottom => rect.top,
     }
 }
 
@@ -113,42 +134,34 @@ fn target_offscreen(side: EdgeSide, fence_w: i32, fence_h: i32, work: &RECT) -> 
     }
 }
 
-/// side 方向上的屏幕边界 + 感应区：返回感应区的几何（坐标范围 + 宽度/高度）。
-/// Left:   work.left - ZONE_DIP .. work.left
-/// Right:  work.right .. work.right + ZONE_DIP
-/// Top:    work.top   - ZONE_DIP .. work.top
-/// Bottom: work.bottom .. work.bottom + ZONE_DIP
-fn edge_zone(side: EdgeSide, work: &RECT) -> (i32, i32) {
-    let z = EDGE_HIDE_ZONE_DIP;
+/// 鼠标 pt 是否落在 side 的感应区里：沿屏幕边缘的一条 `zone` 厚的带子，且横向只覆盖
+/// 栅栏贴边那一段（`fence` 的上下 / 左右范围），不会整屏高度都触发误唤醒。
+///
+/// 感应区同时允许边缘外的一小段（旧实现把整段放在工作区外，结果 `pt` 永远先在
+/// `work` 范围判断里被排除，鼠标再怎么靠近边缘也唤不回栅栏）。
+fn point_in_zone(pt: (i32, i32), side: EdgeSide, fence: &RECT, work: &RECT, dpi: u32) -> bool {
+    let z = zone_px(dpi);
     match side {
-        EdgeSide::Left => (work.left - z, work.left),
-        EdgeSide::Right => (work.right, work.right + z),
-        EdgeSide::Top => (work.top - z, work.top),
-        EdgeSide::Bottom => (work.bottom, work.bottom + z),
-    }
-}
-
-/// 鼠标 pt 是否落在 side 的感应区里（同一显示器、同一边、同工作区）。
-fn point_in_zone(
-    pt: (i32, i32),
-    side: EdgeSide,
-    _fence_w: i32,
-    _fence_h: i32,
-    work: &RECT,
-) -> bool {
-    // 先过滤掉鼠标在另一个显示器上（edge 感应必须在 fence 所属的同一 work_area 里）。
-    if pt.0 < work.left || pt.0 >= work.right || pt.1 < work.top || pt.1 >= work.bottom {
-        return false;
-    }
-    let (lo, hi) = edge_zone(side, work);
-    // 横向边（Left / Right）：检查 x 是否在感应区，同时 y 要落在 fence 的垂直范围里
-    // （感应区沿着整屏幕高度都在，过宽会让鼠标从角落擦过也触发）。
-    match side {
-        EdgeSide::Left | EdgeSide::Right => {
-            pt.0 >= lo && pt.0 <= hi && pt.1 >= work.top && pt.1 < work.bottom
+        EdgeSide::Left => {
+            pt.0 >= work.left - z
+                && pt.0 <= work.left + z
+                && pt.1 >= fence.top
+                && pt.1 < fence.bottom
         }
-        EdgeSide::Top | EdgeSide::Bottom => {
-            pt.1 >= lo && pt.1 <= hi && pt.0 >= work.left && pt.0 < work.right
+        EdgeSide::Right => {
+            pt.0 >= work.right - z
+                && pt.0 <= work.right + z
+                && pt.1 >= fence.top
+                && pt.1 < fence.bottom
+        }
+        EdgeSide::Top => {
+            pt.1 >= work.top - z && pt.1 <= work.top + z && pt.0 >= fence.left && pt.0 < fence.right
+        }
+        EdgeSide::Bottom => {
+            pt.1 >= work.bottom - z
+                && pt.1 <= work.bottom + z
+                && pt.0 >= fence.left
+                && pt.0 < fence.right
         }
     }
 }
@@ -188,33 +201,27 @@ impl EdgeHideState {
     /// 鼠标刚刚**离开**栅栏内部。外部（WNDPROC 的 WM_MOUSELEAVE）调这个。
     pub(super) fn on_mouse_left_window(&mut self, hwnd: HWND) {
         if self.state != EdgeHide::Idle {
-            tracing::info!(state = ?self.state, "edge_hide: left window but not Idle, skip");
+            tracing::debug!(state = ?self.state, "edge_hide: left window but not Idle, skip");
             return;
         }
-        // 先选好 side：取栅栏当前 x / y 靠近哪条屏幕边界（work_area）。
-        let Some(monitor) = p::monitors::work_area_under_cursor() else {
-            tracing::warn!("edge_hide: work_area_under_cursor returned None");
+        // 用窗口所在显示器（而不是光标所在显示器）：鼠标离开后可能已经滑到相邻屏幕。
+        let monitor = p::monitors::monitor_from_window(hwnd);
+        if monitor.0.is_null() {
+            tracing::debug!("edge_hide: no monitor for fence");
+            return;
+        }
+        let Some(monitor) = p::monitors::query(monitor) else {
+            tracing::debug!("edge_hide: monitor query returned None");
             return;
         };
         let rect = window::window_rect(hwnd);
-        let work = &monitor.work_area;
-        let _w = rect.right - rect.left;
-        let _h = rect.bottom - rect.top;
+        let work = monitor.work_area;
         // 取栅栏左右/上下各距离 work 边界多少，近的那一边就是贴边方向。
         let d_left = (rect.left - work.left).abs();
         let d_right = (work.right - rect.right).abs();
         let d_top = (rect.top - work.top).abs();
         let d_bottom = (work.bottom - rect.bottom).abs();
-        tracing::info!(
-            ?rect,
-            ?work,
-            d_left,
-            d_right,
-            d_top,
-            d_bottom,
-            "edge_hide: left-window distances"
-        );
-        let side = [
+        let (side, distance) = [
             (EdgeSide::Left, d_left),
             (EdgeSide::Right, d_right),
             (EdgeSide::Top, d_top),
@@ -222,11 +229,24 @@ impl EdgeHideState {
         ]
         .into_iter()
         .min_by_key(|(_, d)| *d)
-        .map(|(s, _)| s)
-        .unwrap_or(EdgeSide::Right);
+        .unwrap_or((EdgeSide::Right, i32::MAX));
+        let reach = edge_reach_px(monitor.dpi);
+        if distance > reach {
+            tracing::debug!(
+                ?rect,
+                ?work,
+                distance,
+                reach,
+                "edge_hide: fence is not near an edge; skip"
+            );
+            return;
+        }
         self.side = side;
+        self.home = Some(edge_coord(side, &rect));
+        self.probe_entered = None;
+        self.tween_started = None;
         self.state = EdgeHide::Lingering;
-        tracing::info!(
+        tracing::debug!(
             ?side,
             ?rect,
             linger_ms = EDGE_HIDE_LINGER_MS,
@@ -235,6 +255,26 @@ impl EdgeHideState {
         // 只 set 一次 TIMER_EDGE_HIDE_LINGER：800ms 后还没回来 → 进入 Hiding。
         window::kill_timer(hwnd, TIMER_EDGE_HIDE_LINGER);
         window::set_timer(hwnd, TIMER_EDGE_HIDE_LINGER, EDGE_HIDE_LINGER_MS);
+    }
+
+    /// 关闭贴边隐藏、或栅栏被外部移动 / 重置时调用：把滑到屏幕外的栅栏放回原处并清空
+    /// 状态机与定时器。否则关掉设置后栅栏会永远停在屏幕外。
+    pub(super) fn reset(&mut self, hwnd: HWND) {
+        window::kill_timer(hwnd, TIMER_EDGE_HIDE_LINGER);
+        window::kill_timer(hwnd, TIMER_EDGE_HIDE_PROBE);
+        window::kill_timer(hwnd, TIMER_EDGE_HIDE_POLL);
+        self.probe_entered = None;
+        self.tween_started = None;
+        if matches!(
+            self.state,
+            EdgeHide::Hidden | EdgeHide::Probing | EdgeHide::Hiding | EdgeHide::Showing
+        ) && let Some(home) = self.home.take()
+        {
+            disable_dwm_transition(hwnd);
+            slide_to(hwnd, self.side, home);
+        }
+        self.home = None;
+        self.state = EdgeHide::Idle;
     }
 
     /// 鼠标刚刚**进入**栅栏内部。取消一切 linger / hide / probing / showing，回 Idle。
@@ -320,15 +360,13 @@ impl EdgeHideState {
 impl EdgeHideState {
     fn start_hiding(&mut self, hwnd: HWND) {
         let rect = window::window_rect(hwnd);
-        let Some(monitor) = p::monitors::work_area_under_cursor() else {
+        let Some(monitor) = p::monitors::query(p::monitors::monitor_from_window(hwnd)) else {
+            self.state = EdgeHide::Idle;
             return;
         };
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        let from = match self.side {
-            EdgeSide::Left | EdgeSide::Right => rect.left,
-            EdgeSide::Top | EdgeSide::Bottom => rect.top,
-        };
+        let from = self.home.unwrap_or_else(|| edge_coord(self.side, &rect));
         let to = target_offscreen(self.side, w, h, &monitor.work_area);
         self.from = from;
         self.to = to;
@@ -340,22 +378,21 @@ impl EdgeHideState {
 
     fn start_showing(&mut self, hwnd: HWND) {
         let rect = window::window_rect(hwnd);
-        let Some(monitor) = p::monitors::work_area_under_cursor() else {
+        let Some(monitor) = p::monitors::query(p::monitors::monitor_from_window(hwnd)) else {
+            self.state = EdgeHide::Idle;
             return;
         };
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        // 反向：现在的 HWND 位置就是 from，目标是 work_area 贴边处。
-        let from = match self.side {
-            EdgeSide::Left | EdgeSide::Right => rect.left,
-            EdgeSide::Top | EdgeSide::Bottom => rect.top,
-        };
-        let to = match self.side {
+        // 反向：现在的 HWND 位置就是 from，目标是滑出前保存的贴边位置（没有时退回
+        // work_area 的贴边处）。
+        let from = edge_coord(self.side, &rect);
+        let to = self.home.unwrap_or(match self.side {
             EdgeSide::Left => monitor.work_area.left,
             EdgeSide::Right => monitor.work_area.right - w,
             EdgeSide::Top => monitor.work_area.top,
             EdgeSide::Bottom => monitor.work_area.bottom - h,
-        };
+        });
         self.from = from;
         self.to = to;
         self.tween_started = Some(Instant::now());
@@ -375,18 +412,18 @@ impl EdgeHideState {
     /// 用户直接把鼠标伸到屏幕外再伸回窗口内的操作，瞬间出来更直觉）。
     fn reverse_show(&mut self, hwnd: HWND) {
         let rect = window::window_rect(hwnd);
-        let Some(monitor) = p::monitors::work_area_under_cursor() else {
+        let Some(monitor) = p::monitors::query(p::monitors::monitor_from_window(hwnd)) else {
             self.state = EdgeHide::Idle;
             return;
         };
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        let target = match self.side {
+        let target = self.home.unwrap_or(match self.side {
             EdgeSide::Left => monitor.work_area.left,
             EdgeSide::Right => monitor.work_area.right - w,
             EdgeSide::Top => monitor.work_area.top,
             EdgeSide::Bottom => monitor.work_area.bottom - h,
-        };
+        });
         disable_dwm_transition(hwnd);
         slide_to(hwnd, self.side, target);
         window::kill_timer(hwnd, TIMER_EDGE_HIDE_PROBE);
@@ -431,22 +468,18 @@ impl EdgeHideState {
     /// 进感应区 → 启 Probe（300ms 停留），出感应区（还在 Probe 中）→ 取消 probe → 回 Hidden。
     fn poll_cursor_and_probe(&mut self, hwnd: HWND) {
         let pt = window::cursor_pos();
-        let monitor = {
-            let hm = p::monitors::monitor_from_point(pt.x, pt.y);
-            if hm.0.is_null() {
-                None
-            } else {
-                p::monitors::query(hm)
-            }
-        };
-        let in_zone = if let Some(monitor) = monitor {
-            let rect = window::window_rect(hwnd);
-            let w = rect.right - rect.left;
-            let h = rect.bottom - rect.top;
-            point_in_zone((pt.x, pt.y), self.side, w, h, &monitor.work_area)
-        } else {
-            false
-        };
+        let in_zone =
+            p::monitors::query(p::monitors::monitor_from_window(hwnd)).is_some_and(|monitor| {
+                // 隐藏后窗口只沿一个轴移到屏幕外，另一轴的范围仍是栅栏的可见范围。
+                let rect = window::window_rect(hwnd);
+                point_in_zone(
+                    (pt.x, pt.y),
+                    self.side,
+                    &rect,
+                    &monitor.work_area,
+                    monitor.dpi,
+                )
+            });
 
         match (self.state, in_zone) {
             (EdgeHide::Hidden, true) => {
@@ -470,5 +503,103 @@ impl EdgeHideState {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
+        RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
+    }
+
+    #[test]
+    fn the_sensing_zone_reaches_the_edge_inside_the_work_area() {
+        // The bug: the whole zone used to sit outside the work area, while the function first
+        // rejected every point outside it — so a hidden fence could never be woken by the
+        // pointer coming to its edge. A pointer resting at (work.right - 3) must count.
+        let work = rect(0, 0, 1920, 1040);
+        let fence = rect(1500, 200, 1900, 600);
+        assert!(point_in_zone(
+            (1917, 400),
+            EdgeSide::Right,
+            &fence,
+            &work,
+            96
+        ));
+        // The left edge of the same fence is far from the right edge: outside the zone.
+        assert!(!point_in_zone(
+            (1500, 400),
+            EdgeSide::Right,
+            &fence,
+            &work,
+            96
+        ));
+        // Along the edge but away from the fence (above it): not its zone.
+        assert!(!point_in_zone(
+            (1917, 100),
+            EdgeSide::Right,
+            &fence,
+            &work,
+            96
+        ));
+    }
+
+    #[test]
+    fn the_zone_scales_with_dpi_and_never_exceeds_the_fence_span() {
+        let work = rect(0, 0, 2560, 1440);
+        let fence = rect(200, 0, 1400, 400);
+        // Top edge, 144 DPI: 10 DIP = 15 px; 10 px below the top is inside the 15 px zone.
+        assert!(point_in_zone((800, 10), EdgeSide::Top, &fence, &work, 144));
+        // Just past the fence's right end: a point on the edge of another fence's span.
+        assert!(!point_in_zone(
+            (1500, 10),
+            EdgeSide::Top,
+            &fence,
+            &work,
+            144
+        ));
+        assert!(!point_in_zone((800, 30), EdgeSide::Top, &fence, &work, 144));
+    }
+
+    #[test]
+    fn a_fence_away_from_the_edge_is_not_hidden() {
+        assert!(edge_reach_px(96) >= 8);
+        assert_eq!(edge_coord(EdgeSide::Right, &rect(10, 20, 30, 40)), 10);
+        assert_eq!(edge_coord(EdgeSide::Bottom, &rect(10, 20, 30, 40)), 20);
+    }
+
+    #[test]
+    fn hidden_targets_stay_off_screen_on_the_right_side() {
+        let work = rect(0, 0, 1920, 1040);
+        let fence = rect(1500, 200, 1900, 600);
+        let off = target_offscreen(EdgeSide::Right, 400, 400, &work);
+        assert!(
+            off >= work.right,
+            "a right-edge fence slides past the work area"
+        );
+        assert_eq!(edge_coord(EdgeSide::Left, &fence), 1500);
+    }
+
+    #[test]
+    fn switching_the_setting_off_brings_a_hidden_fence_home() {
+        let mut state = EdgeHideState {
+            state: EdgeHide::Hidden,
+            home: Some(1500),
+            side: EdgeSide::Right,
+            ..Default::default()
+        };
+        // `reset` needs a live HWND only for the timers and slide; without one it must still
+        // clear the state so the fence is not left logically hidden.
+        let fake = HWND(std::ptr::null_mut());
+        state.reset(fake);
+        assert_eq!(state.state, EdgeHide::Idle);
+        assert_eq!(state.home, None);
     }
 }

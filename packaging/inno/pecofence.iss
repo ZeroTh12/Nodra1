@@ -631,6 +631,18 @@ begin
       RegDeleteValue(HKCU, RunKey, Name);
 end;
 
+{ Removes the logon startup task the app registers in Task Scheduler. Leaving it behind would
+  make a reinstalled copy start from a task that points at a deleted executable, and the task
+  would silently fail at every sign-in. `schtasks` is a system tool; a failure here is not
+  worth stopping the uninstall over, so the exit code is ignored. }
+procedure RemoveStartupTask;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\schtasks.exe'),
+    '/Delete /TN {#CurrentRunName} /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 { Deletes the user's settings/fences (%APPDATA%\PecoFence and the pre-rename
   %APPDATA%\OpenFence) plus the local cache (%LOCALAPPDATA%\PecoFence: logs, crash
   dumps and the WebView2 profile). Only ever called on an interactive uninstall that
@@ -647,6 +659,7 @@ begin
   if CurUninstallStep = usPostUninstall then begin
     RemoveOwnedStartupValue('{#CurrentRunName}');
     RemoveOwnedStartupValue('{#LegacyRunName}');
+    RemoveStartupTask;
 #ifndef TestIdentity
     { Offer to also wipe settings/fences on a manual uninstall. Silent
       uninstalls (the in-app updater removes the previous release with

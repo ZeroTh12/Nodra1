@@ -51,8 +51,11 @@ impl ShellChangeWatch {
             | SHCNE_RMDIR
             | SHCNE_RENAMEITEM
             | SHCNE_RENAMEFOLDER
-            | SHCNE_ATTRIBUTES
-            | SHCNE_ASSOCCHANGED;
+            | SHCNE_ATTRIBUTES;
+        // SHCNE_ASSOCCHANGED is deliberately excluded: it is a system-wide broadcast sent by
+        // any app that changes file associations, unrelated to the desktop's contents. Treating
+        // it as a desktop change forced a full repaint of every fence (220 times in one logged
+        // session). The folder watchers still cover real file changes.
         // SAFETY: `entries` and the id lists they point to outlive the call (the shell copies
         // them); `hwnd` is a live window on this thread.
         let id = unsafe {

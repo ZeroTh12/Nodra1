@@ -39,13 +39,14 @@ pub mod liquid_glass;
 pub mod motion;
 pub mod notice;
 pub mod panel;
+mod snow;
 pub mod stack;
 pub mod text;
 pub mod theme;
 
 pub use backdrop::{GpuPixels, Image, MicaTint, MonitorBackdrop, WallpaperPosition};
 pub use bitmaps::BitmapCache;
-pub use custom_theme::CustomTheme;
+pub use custom_theme::{BackgroundKind, CustomTheme, ThemeV2, VERSION as THEME_VERSION};
 pub use panel::{Clip, Panel};
 pub use stack::RenderStack;
 pub use theme::{Theme, ThemeMode};

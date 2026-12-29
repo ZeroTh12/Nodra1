@@ -70,11 +70,25 @@ fn monitor_id(gdi_name: &str, target: Option<&monitors::DisplayTarget>) -> Strin
 impl App {
     /// Creates/destroys/updates fence windows to match the state.
     pub(super) fn sync_fence_windows(&mut self) {
+        // `PECOFENCE_PERF=1`: where the first frame's time goes, per fence.
+        let perf = pecofence_core::brand::var_os("PECOFENCE_PERF").is_some();
+        let start = Instant::now();
+        let mut lap = start;
+        let mut stages: Vec<(&'static str, u128)> = Vec::new();
+        macro_rules! mark {
+            ($name:literal) => {{
+                if perf {
+                    stages.push(($name, lap.elapsed().as_micros()));
+                    lap = Instant::now();
+                }
+            }};
+        }
         // Portal folders are re-read by their watchers / on_fs_changed / startup, not here:
         // enumerating every portal (shell display names per entry) made a tab tear-off take
         // hundreds of milliseconds before the new window appeared.
         self.ensure_portal_watchers();
         self.state.normalize_tabs();
+        mark!("watchers+normalize");
         // Only host fences own a window; fences hosted as tabs live inside their host's. An
         // empty inbox set to 为空时自动隐藏 has none until something lands in it, and one
         // hidden beside the Windows icons none until they are hidden again.
@@ -98,11 +112,13 @@ impl App {
                 self.retire_window(w);
             }
         }
+        mark!("retire");
         for fence in hosts {
             let active = self.state.active_tab_of(fence.id);
             let shown = self.state.fence(active).cloned().unwrap_or(fence.clone());
             let items = self.item_views(&shown);
             let tabs = self.tab_views(fence.id);
+            mark!("views");
             if let Some(w) = self.fences.get(&fence.id) {
                 w.set_tabs(tabs, active);
                 w.set_group_by_date(shown.view.group_by_date);
@@ -110,6 +126,7 @@ impl App {
                 // The window may have been kept across a layout switch (same FenceId, other
                 // per-fence view flags): push every persisted flag, not just items/title.
                 self.apply_fence_view(fence.id);
+                mark!("existing_window");
                 continue;
             }
             let px = self.state.fence_px_rect(&fence);
@@ -139,6 +156,19 @@ impl App {
                 }
                 Err(e) => tracing::error!(title = %fence.title, error = %e, "fence window failed"),
             }
+            mark!("new_window");
+        }
+        if perf {
+            let stages: Vec<String> = stages
+                .iter()
+                .map(|(name, us)| format!("{name}={}ms", *us as f64 / 1000.0))
+                .collect();
+            tracing::info!(
+                target: "pecofence::perf",
+                total_ms = start.elapsed().as_secs_f64() * 1000.0,
+                stages = %stages.join(" "),
+                "sync_fence_windows stages"
+            );
         }
     }
 
@@ -164,11 +194,26 @@ impl App {
     }
 
     pub(super) fn refresh_fence(&mut self, id: FenceId) {
+        // `PECOFENCE_PERF=1`: what showing one fence's content costs, split by step
+        // (`RUST_LOG=info`; a tab switch goes through here).
+        let perf = pecofence_core::brand::var_os("PECOFENCE_PERF").is_some();
+        let start = Instant::now();
+        let mut lap = start;
+        let mut stages: Vec<(&'static str, u128)> = Vec::new();
+        macro_rules! mark {
+            ($name:literal) => {{
+                if perf {
+                    stages.push(($name, lap.elapsed().as_micros()));
+                    lap = Instant::now();
+                }
+            }};
+        }
         let host = self.state.host_of(id);
         let active = self.state.active_tab_of(host);
         if let Some(w) = self.fences.get(&host) {
             let switching = w.active_fence() != active;
             w.set_tabs(self.tab_views(host), active);
+            mark!("set_tabs");
             if active == id
                 && let Some(f) = self.state.fence(id)
             {
@@ -178,13 +223,32 @@ impl App {
                     // After `set_tabs`, whose content swap draws the outgoing items once more.
                     w.set_incoming_tab_view(f.view.icon_size, f.view.layout);
                 }
+                mark!("incoming_view");
                 w.set_items(self.item_views(f));
+                mark!("set_items");
                 w.set_sort_indicator(f.view.sort, f.view.reverse);
+                mark!("sort_indicator");
             }
         }
         self.apply_portal_deco(host);
+        mark!("portal_deco");
         self.apply_auto_height(host);
+        mark!("auto_height");
         self.sync_inbox_window();
+        mark!("inbox_window");
+        let _ = lap;
+        if perf {
+            let stages: Vec<String> = stages
+                .iter()
+                .map(|(name, us)| format!("{name}={}ms", *us as f64 / 1000.0))
+                .collect();
+            tracing::info!(
+                target: "pecofence::perf",
+                total_ms = start.elapsed().as_secs_f64() * 1000.0,
+                stages = %stages.join(" "),
+                "refresh_fence stages"
+            );
+        }
     }
 
     /// 为空时自动隐藏: the inbox window goes with its last item and comes back with the next
@@ -250,6 +314,18 @@ impl App {
             .fence(self.state.active_tab_of(id))
             .cloned()
             .unwrap_or_else(|| f.clone());
+        let perf = pecofence_core::brand::var_os("PECOFENCE_PERF").is_some();
+        let start = Instant::now();
+        let mut lap = start;
+        let mut stages: Vec<(&'static str, u128)> = Vec::new();
+        macro_rules! mark {
+            ($name:literal) => {{
+                if perf {
+                    stages.push(($name, lap.elapsed().as_micros()));
+                    lap = Instant::now();
+                }
+            }};
+        }
         {
             let Some(w) = self.fences.get(&id) else {
                 return;
@@ -276,9 +352,27 @@ impl App {
                 w.set_rolled(f.rolled_up);
             }
         }
+        mark!("flags");
         self.apply_fence_appearance(id); // locked + backdrop/opacity + quick-hide exclusion
+        mark!("appearance");
         self.apply_portal_deco(id);
+        mark!("portal_deco");
         self.apply_auto_height(id);
+        mark!("auto_height");
+        let _ = lap;
+        if perf {
+            let stages: Vec<String> = stages
+                .iter()
+                .map(|(name, us)| format!("{name}={}ms", *us as f64 / 1000.0))
+                .collect();
+            tracing::info!(
+                target: "pecofence::perf",
+                title = %f.title,
+                total_ms = start.elapsed().as_secs_f64() * 1000.0,
+                stages = %stages.join(" "),
+                "apply_fence_view stages"
+            );
+        }
     }
 
     pub(super) fn refresh_all(&mut self) {
@@ -289,11 +383,14 @@ impl App {
     /// and drop its cached icon bitmaps. The shell's own 刷新 (Explorer's right-click 刷新 or F5
     /// on the desktop) reaches here as a notice even when the re-read listing matched what the
     /// fences already show — the user asked for the view to catch up, so it has to redraw too.
-    /// Only the bitmaps go: they reload lazily out of the icon cache, so nothing re-extracts
-    /// and the repaint costs no stall.
+    ///
+    /// Only the **GPU uploads** are invalidated, never the CPU-side icon cache: the pixels are
+    /// still correct, so the repaint re-uploads them at once instead of queueing 109 fresh shell
+    /// extractions. `drop_icons` (which clears `item.icon` and forces re-extraction) used to run
+    /// here and was the dominant cost of a refresh burst.
     pub(super) fn refresh_all_as(&mut self, force: bool) {
         let ids: Vec<FenceId> = self.fences.keys().copied().collect();
-        for id in ids {
+        for id in ids.iter().copied() {
             let active = self.state.active_tab_of(id);
             if let Some(f) = self.state.fence(active)
                 && let Some(w) = self.fences.get(&id)
@@ -307,11 +404,19 @@ impl App {
                 if !unchanged {
                     w.set_items(items);
                 }
-                if force {
-                    w.drop_icons();
-                }
             }
             self.apply_auto_height(id);
+        }
+        if force {
+            // Repaint every fence from the icons it already holds. `invalidate_gpu_icons` drops
+            // only the uploaded textures, so the next draw re-uploads them straight from the CPU
+            // icon cache: no shell extraction is queued, and the guest view (hover, press,
+            // selection) survives, unlike `drop_icons`.
+            for id in ids {
+                if let Some(w) = self.fences.get(&id) {
+                    w.invalidate_gpu_icons();
+                }
+            }
         }
         self.sync_inbox_window();
         // Cut items that were moved away (Explorer pasted them) stop being dimmed.

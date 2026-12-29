@@ -387,7 +387,7 @@ pub(super) fn on_mousemove(
     if switch_to != v.tab_hover_switch {
         v.tab_hover_switch = switch_to;
         if switch_to.is_some() {
-            window::set_timer(hwnd, TIMER_TAB_HOVER, Tooltip::hover_delay_ms());
+            window::set_timer(hwnd, TIMER_TAB_HOVER, hover_delay_ms());
         } else {
             window::kill_timer(hwnd, TIMER_TAB_HOVER);
         }
@@ -442,7 +442,7 @@ pub(super) fn on_mousemove(
         && !menu_open.get()
         && !peek_armed.replace(true)
     {
-        window::set_timer(hwnd, TIMER_PEEK_OPEN, Tooltip::hover_delay_ms());
+        window::set_timer(hwnd, TIMER_PEEK_OPEN, hover_delay_ms());
     }
     if v.peeking {
         window::kill_timer(hwnd, TIMER_PEEK_CLOSE);
