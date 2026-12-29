@@ -14,9 +14,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ui = path.join(root, 'ui');
 const styles = ['brand.css', 'tokens.css', 'legacy.css', 'seasonal.css'];
 
-const template = await readFile(path.join(ui, 'index.html'), 'utf8');
+const lf = (text) => text.replace(/\r\n/g, '\n');
+const template = lf(await readFile(path.join(ui, 'index.html'), 'utf8'));
 const rawCss = (
-  await Promise.all(styles.map(async (name) => readFile(path.join(ui, 'src/styles', name), 'utf8')))
+  await Promise.all(styles.map(async (name) => lf(await readFile(path.join(ui, 'src/styles', name), 'utf8'))))
 ).join('\n');
 const css = (
   await transform(rawCss, { loader: 'css', minify: true, target: ['chrome100'], logLevel: 'silent' })
@@ -34,15 +35,16 @@ const bundle = await build({
   charset: 'utf8',
   logLevel: 'silent',
 });
-const js = bundle.outputFiles[0].text;
+const js = lf(bundle.outputFiles[0].text);
 
 if (!template.includes('<!-- PECOFENCE_LOCALE -->') || !template.includes('<script src="i18n.js"></script>')) {
   throw new Error('ui/index.html lost a host-injected marker');
 }
 
-const html = template
+const html = lf(template
   .replace('/*__PECOFENCE_CSS__*/', () => '\n' + css + '\n')
-  .replace('<script>/*__PECOFENCE_APP__*/</script>', () => '<script>\n' + js + '</script>');
+  .replace('<script>/*__PECOFENCE_APP__*/</script>', () => '<script>\n' + js + '</script>'));
+if (html.includes('\r')) throw new Error('generated ui/settings.html must use LF line endings only');
 
 for (const marker of ['<!-- PECOFENCE_LOCALE -->', '<script src="i18n.js"></script>', '<html lang="zh-CN">']) {
   if (!html.includes(marker)) throw new Error('generated ui/settings.html lost marker: ' + marker);
