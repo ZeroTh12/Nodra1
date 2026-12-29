@@ -463,7 +463,7 @@ pub fn mean_cell_difference(a: &[Option<[f32; 3]>], b: &[Option<[f32; 3]>]) -> O
             n += 1;
         }
     }
-    (n >= MIN_COMPARABLE_CELLS).then(|| sum / n as f32)
+    (n >= MIN_COMPARABLE_CELLS).then_some(sum / n as f32)
 }
 
 /// Paints over the parts of `image` that `holes` covers, spreading the nearest visible pixels
